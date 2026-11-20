@@ -752,16 +752,16 @@ find_path(PICOJSON_INCLUDE_DIRS "picojson/picojson.h")
 
 # ----------------------------------------------------
 # icline (portable readline replacement, isocline fork)
+# 上流リポジトリが消失したため external/icline に v1.2.0 を同梱している
+# (出所は external/icline/README.krkrz.md)。src/icline.c が全ソースを
+# include する単一翻訳単位なので、それだけを静的ライブラリにする。
 # ----------------------------------------------------
 if (KRKRZ_REPL AND KRKRZ_REPL_LINE_EDIT AND NOT TARGET icline)
-	include(FetchContent)
-	FetchContent_Declare(
-		icline
-		GIT_REPOSITORY https://github.com/deths74r/icline.git
-		GIT_TAG        main
-		EXCLUDE_FROM_ALL
-	)
-	FetchContent_MakeAvailable(icline)
+	set(icline_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/icline)
+	add_library(icline STATIC ${icline_SOURCE_DIR}/src/icline.c)
+	set_property(TARGET icline PROPERTY POSITION_INDEPENDENT_CODE ON)
+	set_property(TARGET icline PROPERTY C_STANDARD 99)
+	target_include_directories(icline PUBLIC ${icline_SOURCE_DIR}/include)
 	if (MSVC)
 		target_compile_options(icline PRIVATE /wd4996 /wd4244 /wd4267 /wd4101 /wd4018)
 	else()

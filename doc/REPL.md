@@ -7,8 +7,9 @@
 
 `KRKRZ_REPL=ON` でビルドされたバイナリに、コマンドライン引数 `-repl`
 (または `-repl=yes`) を付けて起動すると、対話型 TJS シェルが有効になります。
-Win / Mac / Linux 対応。行編集は [icline](https://github.com/deths74r/icline)
-(isocline フォーク) を利用し、FetchContent で取得されます。
+Win / Mac / Linux 対応。行編集は icline ([isocline](https://github.com/daanx/isocline)
+のフォーク) を利用します。icline は上流リポジトリが消失したため v1.2.0 を
+`external/icline` に同梱しています (出所と更新方針は `external/icline/README.krkrz.md`)。
 
 ## 起動
 
