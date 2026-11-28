@@ -369,7 +369,7 @@ struct sse2_alpha_to_premulalpha {
 		__m128i ma = _mm_cvtsi32_si128( s>>24 );
 		ma = _mm_shufflelo_epi16( ma, _MM_SHUFFLE( 0, 0, 0, 0 )  );	// 00oo00oo00oo00oo
 		__m128i ms = _mm_cvtsi32_si128( s );
-		ms = _mm_unpacklo_epi16( ms, zero_ );
+		ms = _mm_unpacklo_epi8( ms, zero_ );	// bytes -> words (epi16 mixed the channels)
 		ms = _mm_mullo_epi16( ms, ma );		// s *= a
 		ms = _mm_srli_epi16( ms, 8 );		// s >>= 8
 		ms = _mm_packus_epi16( ms, ms );
