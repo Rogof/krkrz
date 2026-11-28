@@ -236,8 +236,8 @@ void TJS_INTF_METHOD tTVPDrawDevice::RemoveLayerManager(iTVPLayerManager * manag
 {
 	// Managers から manager を削除する。Releaseする。
 	std::vector<iTVPLayerManager *>::iterator i = std::find(Managers.begin(), Managers.end(), manager);
-	if(i == Managers.end())
-		TVPThrowInternalError;
+	// Window also unregisters managers that AddLayerManager rejected.
+	if(i == Managers.end()) return;
 	(*i)->Release();
 	Managers.erase(i);
 }

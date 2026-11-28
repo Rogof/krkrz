@@ -3,6 +3,7 @@
 #include "DrawDevice.h"
 #include "SDLOGLDrawDevice.h"
 #include "LayerIntf.h"
+#include "LayerManager.h"
 #include "MsgImpl.h"
 #include "SysInitIntf.h"
 #include "WindowIntf.h"
@@ -23,7 +24,6 @@
 #include "PostRenderCallback.h"
 #ifdef KRKRZ_USE_REPL
 #include "ScreenCapture.h"
-#include <vector>
 #endif
 
 #include <algorithm>
@@ -41,7 +41,6 @@ tTVPSDLOGLDrawDevice::tTVPSDLOGLDrawDevice(iTJSDispatch2 *self)
  , NIWindow(nullptr)
  , GLContext(nullptr)
  , TextureClass(nullptr)
- , TextureInstance(nullptr)
  , SurfaceWidth(0)
  , SurfaceHeight(0)
  , VideoPresenter(nullptr)
@@ -51,11 +50,6 @@ tTVPSDLOGLDrawDevice::tTVPSDLOGLDrawDevice(iTJSDispatch2 *self)
 	// overlay 動画 presenter factory を登録 (VideoOverlay が pull 経路で使う)。冪等。
 	TVPRegisterGLVideoOverlayPresenterFactory();
 
-	// 描画位置指定 - いったん全画面
-	_position[0] = -1.0f; _position[1] =  1.0f; // left top
-	_position[2] = -1.0f; _position[3] = -1.0f; // left bottom
-	_position[4] =  1.0f; _position[5] =  1.0f; // right top
-	_position[6] =  1.0f; _position[7] = -1.0f; // right bottom
 	// 動画の配置矩形は presenter (GLVideoPresenter.cpp) が毎フレーム算出する。
 
 	// 内部 Texture native class (TJS 公開はしない、internal use)
@@ -77,7 +71,7 @@ void TJS_INTF_METHOD tTVPSDLOGLDrawDevice::Show()
 
 	if (ShowVideo()) {
 		// 動画描画した場合はそれだけ
-	} else if (TextureInstance) {
+	} else if (LayerSlots.size() > 1 || (!LayerSlots.empty() && LayerSlots.front().TextureInstance)) {
 		// ビューポート余白の背景色でクリア。
 		tjs_uint32 bg = GetViewportBgColor();
 		glClearColor(((bg >> 16) & 0xff) / 255.0f, ((bg >> 8) & 0xff) / 255.0f,
@@ -88,10 +82,20 @@ void TJS_INTF_METHOD tTVPSDLOGLDrawDevice::Show()
 		TVPDrawGLViewportWallpaper(TextureDrawer, mWallpaperCache, *this,
 			SurfaceWidth, SurfaceHeight);
 
-		TextureDrawer.DrawTexture(TextureInstance->GetTexture(),
-			SurfaceWidth, SurfaceHeight, _position,
-			TextureInstance->GetWidth(),
-			TextureInstance->GetHeight());
+		const bool blend = LayerSlots.size() > 1;
+		if (blend) DrawExtraLayers(true);
+
+		auto &main = LayerSlots.front();
+		if (auto *texture = main.TextureInstance) {
+			TextureDrawer.DrawTexture(texture->GetTexture(),
+				SurfaceWidth, SurfaceHeight, main.Position,
+				texture->GetWidth(), texture->GetHeight(), blend, blend);
+		}
+
+		if (blend) {
+			DrawExtraLayers(false);
+			glDisable(GL_BLEND);
+		}
 		// 再生矩形が指定された動画はゲーム画面の上へ重ねる (画面を覆う動画は ShowVideo 側)
 		RenderPartialVideo();
 	}
@@ -128,23 +132,22 @@ void TJS_INTF_METHOD tTVPSDLOGLDrawDevice::Show()
 }
 
 //---------------------------------------------------------------------------
-void tTVPSDLOGLDrawDevice::DestroyTexture()
+void tTVPSDLOGLDrawDevice::DestroyTexture(LayerSlot &slot)
 {
 	// invalidate Texture object
-	if (TextureObject.Type() == tvtObject) {
-		TextureObject.AsObjectClosureNoAddRef().Invalidate(0, nullptr, nullptr, TextureObject.AsObjectNoAddRef());
+	if (slot.TextureObject.Type() == tvtObject) {
+		slot.TextureObject.AsObjectClosureNoAddRef().Invalidate(0, nullptr, nullptr, slot.TextureObject.AsObjectNoAddRef());
 	}
-	TextureObject.Clear();
-	TextureInstance = nullptr;
+	slot.TextureObject.Clear();
+	slot.TextureInstance = nullptr;
 }
 
 //---------------------------------------------------------------------------
-void tTVPSDLOGLDrawDevice::CreateTexture()
+void tTVPSDLOGLDrawDevice::CreateTexture(LayerSlot &slot)
 {
-	if (!TextureInstance && TextureClass) {
+	if (!slot.TextureInstance && TextureClass) {
 		tjs_int w, h;
-		GetSrcSize(w, h);
-		if (w > 0 && h > 0) {
+		if (slot.Manager->GetPrimaryLayerSize(w, h) && w > 0 && h > 0) {
 			iTJSDispatch2 *newobj = nullptr;
 			try {
 				tTJSVariant param_w = w;
@@ -152,7 +155,7 @@ void tTVPSDLOGLDrawDevice::CreateTexture()
 				tTJSVariant *pparam[2] = { &param_w, &param_h };
 				if (TJS_FAILED(TextureClass->CreateNew(0, nullptr, nullptr, &newobj, 2, pparam, TextureClass)))
 					TVPThrowExceptionMessage(TVPInternalError, TJS_W("tTJSNI_Texture::Construct"));
-				TextureObject = tTJSVariant(newobj, newobj);
+				slot.TextureObject = tTJSVariant(newobj, newobj);
 			} catch (...) {
 				if (newobj) newobj->Release();
 				throw;
@@ -160,19 +163,22 @@ void tTVPSDLOGLDrawDevice::CreateTexture()
 			if (newobj) newobj->Release();
 
 			// extract interface
-			if (TextureObject.Type() == tvtObject) {
-				tTJSVariantClosure clo = TextureObject.AsObjectClosureNoAddRef();
+			if (slot.TextureObject.Type() == tvtObject) {
+				tTJSVariantClosure clo = slot.TextureObject.AsObjectClosureNoAddRef();
 				if (clo.Object) {
 					if (TJS_FAILED(clo.Object->NativeInstanceSupport(TJS_NIS_GETINSTANCE,
-							tTJSNC_Texture::ClassID, (iTJSNativeInstance**)&TextureInstance))) {
-						TextureInstance = nullptr;
+							tTJSNC_Texture::ClassID, (iTJSNativeInstance**)&slot.TextureInstance))) {
+						slot.TextureInstance = nullptr;
 						TVPThrowExceptionMessage(TVPCannotRetriveInstance, TJS_W("texture"));
 					}
 				}
 			}
 
-			mTextureUpdateRect.Resize(w, h);
-			RequestInvalidation(tTVPRect(0, 0, DestRect.get_width(), DestRect.get_height()));
+			slot.UpdateRect.Resize(w, h);
+			if (LayerSlots.size() == 1)
+				inherited::RequestInvalidation(tTVPRect(0, 0, DestRect.get_width(), DestRect.get_height()));
+			else
+				slot.Manager->RequestInvalidation(tTVPRect(0, 0, w, h));
 		}
 	}
 }
@@ -192,28 +198,53 @@ tTVPRect tTVPSDLOGLDrawDevice::ToPhysicalRect(const tTVPRect &r, int physW, int 
 }
 
 //---------------------------------------------------------------------------
+void tTVPSDLOGLDrawDevice::SetPosition(GLfloat *position, const tTVPRect &rect, int w, int h) const
+{
+	tTVPRect dr = ToPhysicalRect(rect, w, h);
+	int w2 = w / 2;
+	int h2 = h / 2;
+	float left   = (float)(dr.left   - w2) / w2;
+	float bottom = (float)(dr.bottom - h2) / h2;
+	float right  = (float)(dr.right  - w2) / w2;
+	float top    = (float)(dr.top    - h2) / h2;
+
+	position[0] = left;  position[1] = -bottom; // left top
+	position[2] = left;  position[3] = -top;    // left bottom
+	position[4] = right; position[5] = -bottom; // right top
+	position[6] = right; position[7] = -top;    // right bottom
+}
+
+//---------------------------------------------------------------------------
 void tTVPSDLOGLDrawDevice::InitPosition()
 {
 	int w, h;
 	GLContext->GetSurfaceSize(&w, &h);
 
 	if (SurfaceWidth != w || SurfaceHeight != h) {
-		// 描画位置指定 destRect の領域 (実フレームバッファ座標へ換算して NDC 化)
-		tTVPRect dr = ToPhysicalRect(DestRect, w, h);
-		int w2 = w / 2;
-		int h2 = h / 2;
-		float left   = (float)(dr.left   - w2) / w2;
-		float bottom = (float)(dr.bottom - h2) / h2;
-		float right  = (float)(dr.right  - w2) / w2;
-		float top    = (float)(dr.top    - h2) / h2;
-
-		_position[0] = left;  _position[1] = -bottom; // left top
-		_position[2] = left;  _position[3] = -top;    // left bottom
-		_position[4] = right; _position[5] = -bottom; // right top
-		_position[6] = right; _position[7] = -top;    // right bottom
+		if (!LayerSlots.empty() && w >= 2 && h >= 2)
+			SetPosition(LayerSlots.front().Position, DestRect, w, h);
 
 		SurfaceWidth = w;
 		SurfaceHeight = h;
+	}
+}
+
+//---------------------------------------------------------------------------
+void tTVPSDLOGLDrawDevice::DrawExtraLayers(bool below)
+{
+	if (SurfaceWidth < 2 || SurfaceHeight < 2) return;
+	for (size_t i = 1; i < LayerSlots.size(); ++i) {
+		auto &slot = LayerSlots[i];
+		auto *texture = slot.TextureInstance;
+		const auto &view = slot.View;
+		if (!texture || !view.Visible || (view.Order < 0) != below) continue;
+
+		SetPosition(slot.Position, view.Rect, SurfaceWidth, SurfaceHeight);
+		auto *glTexture = texture->GetTexture();
+		glTexture->setStretchType(view.Nearest ? GL_NEAREST : GL_LINEAR);
+		// ltAddAlpha pixels already have alpha applied to RGB.
+		TextureDrawer.DrawTexture(glTexture, SurfaceWidth, SurfaceHeight, slot.Position,
+			texture->GetWidth(), texture->GetHeight(), true, true);
 	}
 }
 
@@ -222,7 +253,7 @@ void tTVPSDLOGLDrawDevice::InitContext(void *nativeWindow)
 {
 	GLContext = iTVPGLContext::GetContext(nativeWindow);
 
-	CreateTexture();
+	for (auto &slot : LayerSlots) CreateTexture(slot);
 	TextureDrawer.Init();
 
 #ifdef KRKRZ_HAS_ELEMENTS
@@ -259,7 +290,7 @@ void tTVPSDLOGLDrawDevice::DoneContext()
 	DialogRenderer.reset();
 #endif
 
-	DestroyTexture();
+	for (auto &slot : LayerSlots) DestroyTexture(slot);
 	// ビューポート壁紙テクスチャを context 解放前に破棄。
 	mWallpaperCache.Release();
 	TextureDrawer.Done();
@@ -306,15 +337,84 @@ void TJS_INTF_METHOD tTVPSDLOGLDrawDevice::SetWindowInterface(iTVPWindow * windo
 }
 
 //---------------------------------------------------------------------------
+tTVPSDLOGLDrawDevice::LayerSlot *tTVPSDLOGLDrawDevice::FindLayerSlot(iTVPLayerManager *manager)
+{
+	for (auto &slot : LayerSlots) {
+		if (slot.Manager == manager) return &slot;
+	}
+	return nullptr;
+}
+
+//---------------------------------------------------------------------------
+static void InvalidatePrimary(iTVPLayerManager *manager)
+{
+	tjs_int w, h;
+	if (manager->GetPrimaryLayerSize(w, h))
+		manager->RequestInvalidation(tTVPRect(0, 0, w, h));
+}
+
+//---------------------------------------------------------------------------
 void TJS_INTF_METHOD tTVPSDLOGLDrawDevice::AddLayerManager(iTVPLayerManager * manager)
 {
-	if (inherited::Managers.size() > 0) {
-		// "SDLOGL" デバイスでは２つ以上のLayer Managerを登録できない
-		TVPThrowExceptionMessage(TVPBasicDrawDeviceDoesNotSupporteLayerManagerMoreThanOne);
+	LayerSlots.emplace_back();
+	try {
+		inherited::AddLayerManager(manager);
+	} catch (...) {
+		LayerSlots.pop_back();
+		throw;
 	}
-	inherited::AddLayerManager(manager);
+	LayerSlots.back().Manager = manager;
 
-	manager->SetDesiredLayerType(ltOpaque); // ltOpaque な出力を受け取りたい
+	if (LayerSlots.size() == 1) {
+		manager->SetDesiredLayerType(ltOpaque);
+		SurfaceWidth = 0;
+	} else {
+		manager->SetDesiredLayerType(ltAddAlpha);
+		if (LayerSlots.size() == 2) {
+			// Repaint the main primary premultiplied (like Direct2D): the map shows through, and additive pixels (alpha 0,
+			// colour set; e.g. glyphs some titles draw) stay visible
+			auto *main = LayerSlots.front().Manager;
+			main->SetDesiredLayerType(ltAddAlpha);
+			InvalidatePrimary(main);
+		}
+		InvalidatePrimary(manager);
+	}
+}
+
+//---------------------------------------------------------------------------
+void TJS_INTF_METHOD tTVPSDLOGLDrawDevice::RemoveLayerManager(iTVPLayerManager * manager)
+{
+	auto *slot = FindLayerSlot(manager);
+	if (!slot) {
+		inherited::RemoveLayerManager(manager);
+		return;
+	}
+
+	const bool wasMain = slot == &LayerSlots.front();
+	if (GLContext) GLContext->MakeCurrent();
+	DestroyTexture(*slot);
+	LayerSlots.erase(LayerSlots.begin() + (slot - LayerSlots.data()));
+	inherited::RemoveLayerManager(manager);
+
+	if (wasMain) SurfaceWidth = 0;
+	if (!LayerSlots.empty() && (wasMain || LayerSlots.size() == 1)) {
+		auto *main = LayerSlots.front().Manager;
+		main->SetDesiredLayerType(LayerSlots.size() == 1 ? ltOpaque : ltAddAlpha);
+		InvalidatePrimary(main);
+	}
+	if (Window) Window->RequestUpdate();
+}
+
+//---------------------------------------------------------------------------
+void tTVPSDLOGLDrawDevice::SetPrimaryView(tTJSNI_BaseLayer *layer, const tTVPRect &rect,
+	bool visible, bool nearest, int order)
+{
+	auto *slot = layer ? FindLayerSlot(layer->GetManager()) : nullptr;
+	if (!slot || slot->Manager->GetPrimaryLayer() != layer)
+		TVPThrowExceptionMessage(TJS_W("setPrimaryView requires a primary Layer of this draw device"));
+
+	slot->View = {rect, visible, nearest, order};
+	if (Window) Window->RequestUpdate();
 }
 
 //---------------------------------------------------------------------------
@@ -340,27 +440,47 @@ void TJS_INTF_METHOD tTVPSDLOGLDrawDevice::SetDestRectangle(const tTVPRect & rec
 void TJS_INTF_METHOD tTVPSDLOGLDrawDevice::NotifyLayerResize(iTVPLayerManager * manager)
 {
 	inherited::NotifyLayerResize(manager);
-	if (!GLContext) return;
+	auto *slot = FindLayerSlot(manager);
+	if (!GLContext || !slot) return;
+
+	tjs_int w, h;
+	if (!manager->GetPrimaryLayerSize(w, h)) return;
 
 	GLContext->MakeCurrent();
-	if (TextureInstance) {
-		tjs_int w, h;
-		GetSrcSize(w, h);
-		if (TextureInstance->Resize(w, h)) {
-			mTextureUpdateRect.Resize(w, h);
-		} else {
-			DestroyTexture();
-			CreateTexture();
-		}
+	// Keep layered textures at their image size so linear sampling cannot reach stale edge pixels.
+	if (LayerSlots.size() == 1 && slot->TextureInstance && slot->TextureInstance->Resize(w, h)) {
+		slot->UpdateRect.Resize(w, h);
 	} else {
-		CreateTexture();
+		DestroyTexture(*slot);
+		CreateTexture(*slot);
 	}
+}
+
+//---------------------------------------------------------------------------
+void TJS_INTF_METHOD tTVPSDLOGLDrawDevice::NotifyLayerImageChange(iTVPLayerManager * manager)
+{
+	if (Window && FindLayerSlot(manager)) Window->RequestUpdate();
+}
+
+//---------------------------------------------------------------------------
+void TJS_INTF_METHOD tTVPSDLOGLDrawDevice::RequestInvalidation(const tTVPRect &rect)
+{
+	inherited::RequestInvalidation(rect);
+	for (size_t i = 1; i < LayerSlots.size(); ++i)
+		InvalidatePrimary(LayerSlots[i].Manager);
 }
 
 //---------------------------------------------------------------------------
 void TJS_INTF_METHOD tTVPSDLOGLDrawDevice::StartBitmapCompletion(iTVPLayerManager * manager)
 {
-	mTextureUpdateRect.Clear();
+	auto *slot = FindLayerSlot(manager);
+	if (!slot) return;
+	// A primary can be attached after the GL context was created.
+	if (GLContext && LayerSlots.size() > 1 && !slot->TextureInstance) {
+		GLContext->MakeCurrent();
+		CreateTexture(*slot);
+	}
+	slot->UpdateRect.Clear();
 }
 
 //---------------------------------------------------------------------------
@@ -368,7 +488,8 @@ void TJS_INTF_METHOD tTVPSDLOGLDrawDevice::NotifyBitmapCompleted(iTVPLayerManage
 	tjs_int x, tjs_int y, const void * bits, const BITMAPINFO * bmpinfo,
 	const tTVPRect &cliprect, tTVPLayerType type, tjs_int opacity)
 {
-	if (!TextureInstance) return;
+	auto *slot = FindLayerSlot(manager);
+	if (!slot || !slot->TextureInstance) return;
 
 	int _width  = bmpinfo->bmiHeader.biWidth;
 	int _height = bmpinfo->bmiHeader.biHeight;
@@ -378,7 +499,7 @@ void TJS_INTF_METHOD tTVPSDLOGLDrawDevice::NotifyBitmapCompleted(iTVPLayerManage
 	int src_h = cliprect.get_height();
 
 	tjs_int w, h;
-	GetSrcSize(w, h);
+	if (!manager->GetPrimaryLayerSize(w, h)) return;
 	if (!(x < 0 || y < 0 ||
 			x + src_w > w ||
 			y + src_h > h) &&
@@ -401,15 +522,16 @@ void TJS_INTF_METHOD tTVPSDLOGLDrawDevice::NotifyBitmapCompleted(iTVPLayerManage
 			src_p += _pitch * (_height - 1);
 		}
 
-		mTextureUpdateRect.Update(TextureInstance, x, y, src_w, src_h, src_p, src_pitch, src_x, src_y);
+		slot->UpdateRect.Update(slot->TextureInstance, x, y, src_w, src_h, src_p, src_pitch, src_x, src_y);
 	}
 }
 
 //---------------------------------------------------------------------------
 void TJS_INTF_METHOD tTVPSDLOGLDrawDevice::EndBitmapCompletion(iTVPLayerManager * manager)
 {
-	if (TextureInstance) {
-		mTextureUpdateRect.RenderToTexture(TextureInstance);
+	auto *slot = FindLayerSlot(manager);
+	if (slot && slot->TextureInstance) {
+		slot->UpdateRect.RenderToTexture(slot->TextureInstance);
 	}
 }
 
@@ -485,6 +607,27 @@ TJS_BEGIN_NATIVE_CONSTRUCTOR_DECL(/*var.name*/_this, /*var.type*/tTJSNI_SDLOGLDr
 	return TJS_S_OK;
 }
 TJS_END_NATIVE_CONSTRUCTOR_DECL(/*TJS class name*/SDLOGLDrawDevice)
+//----------------------------------------------------------------------
+
+TJS_BEGIN_NATIVE_METHOD_DECL(setPrimaryView)
+{
+	TJS_GET_NATIVE_INSTANCE(_this, tTJSNI_SDLOGLDrawDevice);
+	if (numparams < 8) return TJS_E_BADPARAMCOUNT;
+
+	auto *layer = static_cast<tTJSNI_BaseLayer *>(TJSGetNativeInstance(tTJSNC_Layer::ClassID, param[0]));
+	_this->GetDevice()->SetPrimaryView(layer,
+		tTVPRect(*param[1], *param[2], *param[3], *param[4]),
+		(tjs_int)*param[5] != 0, (tjs_int)*param[6] != 0, (tjs_int)*param[7]);
+	return TJS_S_OK;
+}
+TJS_END_NATIVE_METHOD_DECL(setPrimaryView)
+//----------------------------------------------------------------------
+TJS_BEGIN_NATIVE_METHOD_DECL(recreate)
+{
+	// Resizing already updates the textures through NotifyLayerResize.
+	return TJS_S_OK;
+}
+TJS_END_NATIVE_METHOD_DECL(recreate)
 //----------------------------------------------------------------------
 
 //----------------------------------------------------------------------
