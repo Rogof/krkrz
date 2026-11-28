@@ -517,7 +517,9 @@ bool tTVPFreeTypeFaceList::CheckFaceFlag( FontInfo& face, tjs_uint flags ) {
 	}
 
 	if( flags & TVP_FSF_NOVERTICAL ) { // not to list vertical fonts up ?
-		if( (face.face_flags & FT_FACE_FLAG_VERTICAL) ) return false;
+		// krkrz-le: "vertical fonts" are GDI's '@' aliases; FT_FACE_FLAG_VERTICAL (vertical metrics) is set on
+		// nearly every CJK font and hid them all from Font.getList(fsfNoVertical)
+		if( !face.facename.empty() && face.facename[0] == TJS_W('@') ) return false;
 	}
 	// if( flags & TVP_FSF_TRUETYPEONLY ) // TrueTypeOnlyはFreeTypeでは無視
 	return true;

@@ -296,5 +296,14 @@ void FontSystem::SetDefaultFontName( const tjs_char* name ) {
 //---------------------------------------------------------------------------
 void FontSystem::GetFontList(std::vector<ttstr> & list, tjs_uint32 flags, const struct tTVPFont & font ) {
 	GetCurrentRasterizer()->GetFontList( list, flags, font );
+	// krkrz-le: also list OS / fonts.json fonts registered lazily (not parsed yet), like GDI lists installed fonts.
+	// Their pitch is unknown until loaded, so they are left out of fixed-pitch-only lists.
+	if( !(flags & TVP_FSF_FIXEDPITCH) ) {
+		for( const auto& e : LazyFontStorageAll ) {
+			ttstr name( e.first );
+			if( (flags & TVP_FSF_NOVERTICAL) && name.GetLen() && name[0] == TJS_W('@') ) continue;
+			if( std::find( list.begin(), list.end(), name ) == list.end() ) list.push_back( name );
+		}
+	}
 }
 //---------------------------------------------------------------------------
