@@ -84,6 +84,33 @@ static void TVPEnsureBundledEmojiFontRegistered( tjs_int mode ) {
 	} catch(...) {}
 }
 //---------------------------------------------------------------------------
+static bool TVPResolveFreeTypeFaceName( tjs_string& name ) {
+	if( TVPFontSystem->FontExists( name ) || TVPFontSystem->EnsureLazyFontLoaded( name ) ) return true;
+
+	// shortcut: hard-coded Windows->Linux face map; move to fonts.json if users need to change it
+	static const tjs_char* const substitutes[][2] = {
+		{ TJS_W("ＭＳ ゴシック"), TJS_W("Noto Sans Mono CJK JP") },
+		{ TJS_W("MS Gothic"), TJS_W("Noto Sans Mono CJK JP") },
+		{ TJS_W("ＭＳ Ｐゴシック"), TJS_W("Noto Sans CJK JP") },
+		{ TJS_W("MS PGothic"), TJS_W("Noto Sans CJK JP") },
+		{ TJS_W("MS UI Gothic"), TJS_W("Noto Sans CJK JP") },
+		{ TJS_W("メイリオ"), TJS_W("Noto Sans CJK JP") },
+		{ TJS_W("Meiryo"), TJS_W("Noto Sans CJK JP") },
+		{ TJS_W("ＭＳ 明朝"), TJS_W("Noto Serif CJK JP") },
+		{ TJS_W("MS Mincho"), TJS_W("Noto Serif CJK JP") },
+		{ TJS_W("ＭＳ Ｐ明朝"), TJS_W("Noto Serif CJK JP") },
+		{ TJS_W("MS PMincho"), TJS_W("Noto Serif CJK JP") },
+	};
+	for( const auto& substitute : substitutes ) {
+		if( name != substitute[0] ) continue;
+		tjs_string target( substitute[1] );
+		if( !TVPFontSystem->FontExists( target ) && !TVPFontSystem->EnsureLazyFontLoaded( target ) ) return false;
+		name = target;
+		return true;
+	}
+	return false;
+}
+//---------------------------------------------------------------------------
 void FreeTypeFontRasterizer::ApplyFont( const tTVPFont& font ) {
 	CurrentFont = font;
 	std::vector<tjs_string> faces;
@@ -91,17 +118,14 @@ void FreeTypeFontRasterizer::ApplyFont( const tTVPFont& font ) {
 	// TODO 最初に@があった場合にすべて縦書きとして処理する処理は入っていない、縦書き対応するのなら必要。
 	if( face[0] == TJS_W(',') ) {
 		tjs_string stdname = TVPFontSystem->GetBeingFont(face);
+		TVPResolveFreeTypeFaceName( stdname );
 		faces.push_back( stdname );
 	} else {
 		split( face, tjs_string(TJS_W(",")), faces );
 		for( auto i = faces.begin(); i != faces.end(); ) {
 			tjs_string& x = *i;
 			x = Trim(x);
-			// 未登録名でも data/fonts.json のメタデータ対象なら遅延ロードを試みる
-			if( TVPFontSystem->FontExists( x ) == false ) {
-				TVPFontSystem->EnsureLazyFontLoaded( x );
-			}
-			if( TVPFontSystem->FontExists( x ) == false ) {
+			if( !TVPResolveFreeTypeFaceName( x ) ) {
 				i = faces.erase( i );
 			} else {
 				i++;
@@ -117,6 +141,19 @@ void FreeTypeFontRasterizer::ApplyFont( const tTVPFont& font ) {
 				TVPFontSystem->EnsureLazyFontLoaded( def );
 			}
 			faces.push_back( def );
+		}
+	}
+
+	// krkrz-le: like GDI font linking, glyphs missing from the requested face (e.g. U+2014 in
+	// MotoyaLMaru) come from the engine default face(s) instead of being drawn as '?'
+	{
+		std::vector<tjs_string> defs;
+		split( tjs_string( TVPFontSystem->GetDefaultFontName() ), tjs_string(TJS_W(",")), defs );
+		for( auto d : defs ) {
+			d = Trim( d );
+			if( d.empty() || std::find( faces.begin(), faces.end(), d ) != faces.end() ) continue;
+			if( !TVPFontSystem->FontExists( d ) ) TVPFontSystem->EnsureLazyFontLoaded( d );
+			if( TVPFontSystem->FontExists( d ) ) faces.push_back( d );
 		}
 	}
 
