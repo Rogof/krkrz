@@ -17,6 +17,7 @@
 #include "VideoOverlayPresenter.h"
 #include "Application.h"
 #include "StorageIntf.h"
+extern ttstr TVPGetPlacedPath(const ttstr & name, const ttstr& extlist); // StorageIntf.cpp
 #include "LayerIntf.h"
 #include "LayerBitmapIntf.h"
 #include "MsgImpl.h"
@@ -193,6 +194,9 @@ void tTJSNI_VideoOverlay::Open(const ttstr &name)
 
 	ttstr path;
 	ttstr newpath = TVPGetPlacedPath(name);
+	// retail scripts may pass a movie name without its extension (the Windows movie plugin completed it)
+	if( newpath.IsEmpty() && TVPExtractStorageExt(name).IsEmpty() )
+		newpath = TVPGetPlacedPath(name, TJS_W(".wmv|.mp4|.webm|.mpg|.mpeg|.ogv|.avi|.mkv"));
 	if( newpath.IsEmpty() ) {
 		// ファイルが無い場合はエラー
 		SetStatus( tTVPVideoOverlayStatus::LoadError );
