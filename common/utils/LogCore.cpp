@@ -348,7 +348,11 @@ void tTVPLogStreamHolder::Open(const tjs_char *mode)
 		else
 		{
 			TJS_strcpy(filename, TVPNativeLogLocation);
+#ifdef _WIN32
 			TJS_strcat(filename, TJS_W("\\krkr.console.log"));
+#else
+			TJS_strcat(filename, TJS_W("/krkr.console.log"));  // krkrz-le: "\\" became part of the file name
+#endif
 			TVPEnsureDataPathDirectory();
 			Stream.Open(filename, mode);
 			if(!Stream.IsOpen()) OpenFailed = true;
