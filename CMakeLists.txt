@@ -1346,6 +1346,15 @@ target_link_libraries( ${EXENAME} PRIVATE
 	$<$<AND:$<PLATFORM_ID:Windows>,$<BOOL:${KRKRZ_DESKTOP}>>:shell32>   # TVPExecuteProgram: ShellExecuteW (App Paths 解決)。 デスクトップのみ
 )
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND KRKRZ_LE_ENGINE_EXTRA)
+	find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+	find_package(ICU REQUIRED COMPONENTS uc)
+	target_sources(${EXENAME} PRIVATE "${KRKRZ_LE_ENGINE_EXTRA}/Hxv4.cpp")
+	target_include_directories(${EXENAME} PRIVATE "${KRKRZ_LE_ENGINE_EXTRA}")
+	target_compile_definitions(${EXENAME} PRIVATE KRKRZ_LE_HXV4)
+	target_link_libraries(${EXENAME} PRIVATE OpenSSL::Crypto)
+endif()
+
 # 外枠 (iOS など) がターゲット定義ディレクトリ内で処理したいこと
 # (POST_BUILD コマンドなど add_custom_command(TARGET) は同一ディレクトリ限定) 用のフック。
 # 外枠側で function(krkrz_platform_target_hook TARGET) を定義しておくと呼ばれる。

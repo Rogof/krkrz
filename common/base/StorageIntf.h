@@ -72,6 +72,10 @@ public:
 
 private:
 	void AddToHash();
+#ifdef KRKRZ_LE_HXV4
+	virtual tjs_int FindHashedMember(const ttstr &) const { return -1; }
+#endif
+	tjs_int FindMember(const ttstr & name);
 public:
 	iTJSBinaryStream * CreateStream(const ttstr & name);
 	bool IsExistent(const ttstr & name);

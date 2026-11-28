@@ -14,6 +14,13 @@
 
 
 #include "StorageIntf.h"
+#ifdef KRKRZ_LE_HXV4
+#include "Hxv4.h"
+#include <set>
+extern std::set<ttstr> TVPHxDomainArchives;
+#include <memory>
+#include <optional>
+#endif
 
 
 
@@ -100,6 +107,11 @@ class tTVPXP3Archive : public tTVPArchive
 		tjs_uint64 OrgSize; // original ( uncompressed ) size
 		tjs_uint64 ArcSize; // in-archive size
 		std::vector<tTVPXP3ArchiveSegment> Segments;
+#ifdef KRKRZ_LE_HXV4
+		char16_t HxRecord = 0;
+		bool HxWarning = false;
+		std::optional<hxv4::Filter> HxFilter;
+#endif
 		bool operator < (const tArchiveItem &rhs) const
 		{
 			return this->Name < rhs.Name;
@@ -109,6 +121,13 @@ class tTVPXP3Archive : public tTVPArchive
 	tjs_int Count;
 
 	std::vector<tArchiveItem> ItemVector;
+#ifdef KRKRZ_LE_HXV4
+	std::unique_ptr<hxv4::Index> HxIndex;
+	std::map<char16_t, tjs_int> HxMembers;
+	tjs_int FindHashedMember(const ttstr &name) const override;
+	bool ApplyHxFilter(tjs_uint idx, tjs_uint64 pos, void *buffer, tjs_uint size) const;
+	friend class tTVPXP3ArchiveStream;
+#endif
 public:
 	tTVPXP3Archive(const ttstr & name);
 	~tTVPXP3Archive();

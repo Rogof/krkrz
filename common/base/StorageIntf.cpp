@@ -1092,34 +1092,36 @@ void tTVPArchive::AddToHash()
 	}
 }
 //---------------------------------------------------------------------------
+tjs_int tTVPArchive::FindMember(const ttstr & name)
+{
+#ifdef KRKRZ_LE_HXV4
+	// A protected archive can have a literal decoy for an authenticated path.
+	if(auto index = FindHashedMember(name); index >= 0) return index;
+#endif
+	if(!Init)
+	{
+		Init = true;
+		AddToHash();
+	}
+
+	if(auto p = Hash.Find(name)) return *p;
+	return -1;
+}
+//---------------------------------------------------------------------------
 iTJSBinaryStream * tTVPArchive::CreateStream(const ttstr & name)
 {
 	if(name.IsEmpty()) return NULL;
 
-	if(!Init)
-	{
-		Init = true;
-		AddToHash();
-	}
-
-	tjs_uint *p = Hash.Find(name);
-	if(!p) TVPThrowExceptionMessage(TVPStorageInArchiveNotFound,
+	tjs_int index = FindMember(name);
+	if(index < 0) TVPThrowExceptionMessage(TVPStorageInArchiveNotFound,
 		name, ArchiveName);
 
-	return CreateStreamByIndex(*p);
+	return CreateStreamByIndex(index);
 }
 //---------------------------------------------------------------------------
 bool tTVPArchive::IsExistent(const ttstr & name)
 {
-	if(name.IsEmpty()) return false;
-
-	if(!Init)
-	{
-		Init = true;
-		AddToHash();
-	}
-
-	return Hash.Find(name) != NULL;
+	return !name.IsEmpty() && FindMember(name) >= 0;
 }
 //---------------------------------------------------------------------------
 tjs_int tTVPArchive::GetFirstIndexStartsWith(const ttstr & prefix)
@@ -1822,6 +1824,41 @@ ttstr TVPGetPlacedPath(const ttstr & name)
 				TVPMakeIndependentString(result->FilePath));
 			return TVPMakeIndependentString(result->FilePath);
 		}
+
+#ifdef KRKRZ_LE_HXV4
+		// Hxv4 archives can't list members whose names aren't recovered, so the table misses them;
+		// probe each archive auto path directly (hashed lookup)
+		std::vector<ttstr> probe;
+		for(const ttstr &dir : TVPAutoPathList)
+			if(TJS_strchr(dir.c_str(), TVPArchiveDelimiter)) probe.push_back(dir);
+		// the retail engine mounts every selector-0 archive next to the project archive as a "domain"
+		// sharing the project root (e.g. the voice archive); open the siblings once to learn their selectors
+		static bool domainsScanned = false;
+		const tjs_char *pd = TVPProjectDir.c_str();
+		const tjs_int plen = TVPProjectDir.GetLen();
+		if(!domainsScanned && plen > 5 && TJS_strcmp(pd + plen - 5, TJS_W(".xp3>")) == 0)
+		{
+			domainsScanned = true;
+			ttstr dir = TVPExtractStoragePath(ttstr(pd, plen - 1));
+			ttstr local = dir;
+			TVPGetLocalName(local);
+			std::error_code ec;
+			for(const auto &e : std::filesystem::directory_iterator(local.AsNarrowStdString(), ec))
+				if(e.path().extension() == ".xp3")
+					try { TVPIsExistentStorageNoSearchNoNormalize(dir + ttstr(e.path().filename().string().c_str()) + TJS_W(">-")); }
+					catch(...) {}
+		}
+		for(const ttstr &arc : TVPHxDomainArchives) probe.push_back(arc + TJS_W(">"));
+		for(const ttstr &dir : probe)
+		{
+			ttstr path = dir + storagename;
+			if(TVPIsExistentStorageNoSearchNoNormalize(path))
+			{
+				TVPAutoPathCache.Add(TVPMakeIndependentString(name), TVPMakeIndependentString(path));
+				return TVPMakeIndependentString(path);
+			}
+		}
+#endif
 
 		// not found
 		TVPAutoPathCache.Add(TVPMakeIndependentString(name), ttstr());

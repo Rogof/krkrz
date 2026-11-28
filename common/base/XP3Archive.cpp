@@ -21,6 +21,11 @@
 
 #include <zlib.h>
 #include <algorithm>
+#ifdef KRKRZ_LE_HXV4
+#include <cstdlib>
+#include <set>
+#include <stdexcept>
+#endif
 
 bool TVPAllowExtractProtectedStorage = true;
 
@@ -345,6 +350,10 @@ tTVPXP3Archive::tTVPXP3Archive(const ttstr & name) : tTVPArchive(name)
 
 	TVPAddLog( TVPFormatMessage(TVPInfoTryingToReadXp3VirtualFileSystemInformationFrom, name) );
 
+#ifdef KRKRZ_LE_HXV4
+	const char *hxKeysPath = std::getenv("KRKRZ_LE_HXV4_KEYS");
+	std::unique_ptr<hxv4::Keys> hxKeys;
+#endif
 	int segmentcount = 0;
 	try
 	{
@@ -357,7 +366,8 @@ tTVPXP3Archive::tTVPXP3Archive(const ttstr & name) : tTVPArchive(name)
 		// read all XP3 indices
 		while(true)
 		{
-			if(indexdata) delete [] indexdata;
+			delete [] indexdata;
+			indexdata = nullptr;
 
 			tjs_uint64 index_ofs = TVPReadI64LE(st);
 			TVPStreamSetPosition(st, index_ofs + offset);
@@ -420,6 +430,27 @@ tTVPXP3Archive::tTVPXP3Archive(const ttstr & name) : tTVPArchive(name)
 				TVPThrowExceptionMessage(TVPReadError);
 			}
 
+
+#ifdef KRKRZ_LE_HXV4
+			static const tjs_uint8 cn_hxv4[] = {'H', 'x', 'v', '4'};
+			tjs_uint hxStart = 0, hxSize = index_size;
+			if(hxKeysPath && *hxKeysPath && FindChunk(indexdata, cn_hxv4, hxStart, hxSize))
+			{
+				if(HxIndex) TVPThrowExceptionMessage(TVPReadError);
+				hxKeys = std::make_unique<hxv4::Keys>(hxKeysPath);
+				const auto hx = hxv4::ReadDescriptor(indexdata + hxStart, hxSize);
+				const auto archiveSize = st->GetSize();
+				if(hx.offset > archiveSize || hx.size > archiveSize - hx.offset)
+					TVPThrowExceptionMessage(TVPReadError);
+				const auto resume = st->Seek(0, TJS_BS_SEEK_CUR);
+				TVPStreamSetPosition(st, hx.offset);
+				hxv4::Bytes block(hx.size);
+				TVPReadBuffer(st, block.data(), hx.size);
+				TVPStreamSetPosition(st, resume);
+				HxIndex = std::make_unique<hxv4::Index>(*hxKeys, block, hx.selector);
+				if(hx.selector == 0) TVPHxDomainArchives.insert(name);
+			}
+#endif
 
 			// read index information from memory
 			tjs_uint ch_file_start = 0;
@@ -489,6 +520,19 @@ tTVPXP3Archive::tTVPXP3Archive(const ttstr & name) : tTVPArchive(name)
 					segmentcount ++;
 				}
 
+#ifdef KRKRZ_LE_HXV4
+				if(len == 1)
+				{
+					item.HxRecord = name.c_str()[0];
+					if(item.Segments.size() == 1)
+					{
+						const auto &seg = item.Segments.front();
+						item.HxWarning = hxv4::IsWarning(item.HxRecord, flags, item.OrgSize,
+							seg.Start - offset, seg.OrgSize, seg.ArcSize, seg.IsCompressed);
+					}
+				}
+#endif
+
 				// find 'aldr' sub-chunk
 				tjs_uint ch_adlr_start = ch_file_start;
 				tjs_uint ch_adlr_size = ch_file_size;
@@ -511,8 +555,57 @@ tTVPXP3Archive::tTVPXP3Archive(const ttstr & name) : tTVPArchive(name)
 				break; // continue reading index when the bit sets
 		}
 
-		// sort item vector by its name (required for tTVPArchive specification)
-		std::stable_sort(ItemVector.begin(), ItemVector.end());
+#ifdef KRKRZ_LE_HXV4
+		if(HxIndex)
+		{
+			Count = 0;
+			std::set<ttstr> listed;
+			for(auto &item : ItemVector)
+			{
+				if(const auto *record = HxIndex->Find(item.HxRecord))
+				{
+					item.Name = ttstr(record->name.c_str());
+					if(item.HxWarning)
+					{
+						item.Segments.front() = {hxv4::WarningOffset, 0, item.OrgSize,
+							item.OrgSize, false};
+						item.ArcSize = item.OrgSize;
+					}
+					else
+						item.HxFilter = HxIndex->MakeFilter(*hxKeys, *record);
+				}
+				else
+					item.HxRecord = 0;
+				if(!item.Name.IsEmpty())
+				{
+					if(listed.insert(item.Name).second) ++Count;
+					else item.Name.Clear();
+				}
+			}
+			std::stable_sort(ItemVector.begin(), ItemVector.end(),
+				[](const tArchiveItem &a, const tArchiveItem &b) {
+					if(a.Name.IsEmpty() != b.Name.IsEmpty()) return !a.Name.IsEmpty();
+					return a < b;
+				});
+			for(tjs_uint i = 0; i < ItemVector.size(); ++i)
+				if(ItemVector[i].HxRecord && !HxMembers.emplace(ItemVector[i].HxRecord, i).second)
+					TVPThrowExceptionMessage(TVPReadError);
+		}
+		else
+#endif
+		{
+			// sort item vector by its name (required for tTVPArchive specification)
+			std::stable_sort(ItemVector.begin(), ItemVector.end());
+		}
+#ifdef KRKRZ_LE_HXV4
+	}
+	catch(const std::exception &e)
+	{
+		delete [] indexdata;
+		delete st;
+		TVPAddLog(ttstr(e.what()));
+		TVPThrowExceptionMessage(TVPReadError);
+#endif
 	}
 	catch(...)
 	{
@@ -532,6 +625,25 @@ tTVPXP3Archive::~tTVPXP3Archive()
 	TVPFreeArchiveHandlePoolByPointer(this);
 }
 //---------------------------------------------------------------------------
+#ifdef KRKRZ_LE_HXV4
+// archives whose Hxv4 index uses selector 0: the retail engine mounts these as "domains" sharing the project root
+std::set<ttstr> TVPHxDomainArchives;
+tjs_int tTVPXP3Archive::FindHashedMember(const ttstr &name) const
+{
+	if(!HxIndex) return -1;
+	const auto record = HxIndex->Lookup({name.c_str(), size_t(name.GetLen())});
+	auto item = HxMembers.find(record);
+	return item == HxMembers.end() ? -1 : item->second;
+}
+
+bool tTVPXP3Archive::ApplyHxFilter(tjs_uint idx, tjs_uint64 pos, void *buffer, tjs_uint size) const
+{
+	if(!HxIndex) return false;
+	if(const auto &filter = ItemVector[idx].HxFilter)
+		filter->Apply(pos, buffer, size);
+	return true;
+}
+#endif
 iTJSBinaryStream * tTVPXP3Archive::CreateStreamByIndex(tjs_uint idx)
 {
 	if(idx >= ItemVector.size()) TVPThrowExceptionMessage(TVPReadError);
@@ -564,12 +676,13 @@ bool tTVPXP3Archive::FindChunk(const tjs_uint8 *data, const tjs_uint8 * name,
 	tjs_uint pos = 0;
 	while(pos < size)
 	{
+		if(size - pos < 12) TVPThrowExceptionMessage(TVPReadError);
 		bool found = !memcmp(data + start, name, 4);
 		start += 4;
 		tjs_uint64 r_size = ReadI64FromMem(data + start);
 		start += 8;
 		tjs_uint size_chunk = (tjs_uint)r_size;
-		if(size_chunk != r_size)
+		if(r_size > size - pos - 12)
 			TVPThrowExceptionMessage(TVPReadError);
 		if(found)
 		{
@@ -996,6 +1109,9 @@ tjs_uint TJS_INTF_METHOD tTVPXP3ArchiveStream::Read(void *buffer, tjs_uint read_
 		}
 
 		// execute filter (for encryption method)
+#ifdef KRKRZ_LE_HXV4
+		if(!Owner->ApplyHxFilter(StorageIndex, CurPos, (tjs_uint8*)buffer + write_size, one_size))
+#endif
 		if(TVPXP3ArchiveExtractionFilter)
 		{
 			tTVPXP3ExtractionFilterInfo info(CurPos, (tjs_uint8*)buffer + write_size,
