@@ -21,6 +21,8 @@ protected:
 	bool mEnableTouch;
 	tTVPImeMode mImeMode;	//< focus レイヤの imeMode (focus 無しは imDisable)
 	enum tTVPBorderStyle mBorderStyle;	//< SDL には枠スタイルの概念が無いので値を保持する
+	bool mPseudoFullScreen = false;	//< Maximize() of a borderless window became desktop fullscreen
+	bool mFullScreen = false;	//< requested fullScreen state: Win32 reports it synchronously, Wayland only after a configure
 	int mMinWidth, mMinHeight, mMaxWidth, mMaxHeight;
 	bool mAspectApplied;	//< 縦横比固定を SDL に設定したことがあるか (ApplyAspectLock)
 	bool mStartupDisplayApplied;		//< -display= 指定ディスプレイへの初回配置が済んだか
@@ -30,6 +32,7 @@ protected:
 	//! 生成時に要求した論理サイズに固定する。 実サイズへの引き伸ばしは
 	//! SDL_SetRenderLogicalPresentation が行う。
 	int mFixedSurfaceWidth, mFixedSurfaceHeight;
+	int mRequestedWidth = 0, mRequestedHeight = 0;	//< last ResizeWindow request (reported while hidden)
 	//! ホイールの WHEEL_DELTA(=120) 換算残差 (SDL3 はノッチ単位の float)
 	float mWheelAccum;
 

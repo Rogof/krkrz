@@ -656,6 +656,8 @@ void
 SDL3WindowForm::ResizeWindow(int w, int h)
 {
 	if (mWindow) {
+		mRequestedWidth = w;
+		mRequestedHeight = h;
 		SDL_SetWindowSize(mWindow, ToPoint(w), ToPoint(h));
 		// min/max でクランプされることがあるので、要求値ではなく実サイズを
 		// 基底の surface サイズ (ビューポート計算の外側サイズ) へ反映する。
@@ -1033,6 +1035,11 @@ SDL3WindowForm::GetInnerWidth() const
 {
 	if (mFixedSurfaceWidth > 0) return mFixedSurfaceWidth;
 	if (!mWindow) return TTVPWindowForm::GetInnerWidth();
+	// a hidden Wayland window keeps its creation size until shown, but scripts size the zoom from it before that:
+	// report what the window is about to become (display for pseudo fullscreen, else the last requested size)
+	SDL_Rect r;
+	if (mPseudoFullScreen && SDL_GetDisplayBounds(SDL_GetDisplayForWindow(mWindow), &r)) return ToPixel(r.w);
+	if ((SDL_GetWindowFlags(mWindow) & SDL_WINDOW_HIDDEN) && mRequestedWidth > 0) return mRequestedWidth;
 	int w = 0, h = 0;
 	SDL_GetWindowSize(mWindow, &w, &h);
 	return ToPixel(w);
@@ -1043,6 +1050,11 @@ SDL3WindowForm::GetInnerHeight() const
 {
 	if (mFixedSurfaceHeight > 0) return mFixedSurfaceHeight;
 	if (!mWindow) return TTVPWindowForm::GetInnerHeight();
+	// a hidden Wayland window keeps its creation size until shown, but scripts size the zoom from it before that:
+	// report what the window is about to become (display for pseudo fullscreen, else the last requested size)
+	SDL_Rect r;
+	if (mPseudoFullScreen && SDL_GetDisplayBounds(SDL_GetDisplayForWindow(mWindow), &r)) return ToPixel(r.h);
+	if ((SDL_GetWindowFlags(mWindow) & SDL_WINDOW_HIDDEN) && mRequestedHeight > 0) return mRequestedHeight;
 	int w = 0, h = 0;
 	SDL_GetWindowSize(mWindow, &w, &h);
 	return ToPixel(h);
@@ -1109,7 +1121,8 @@ SDL3WindowForm::GetBorderStyle() const
 bool SDL3WindowForm::GetMaximized() const
 {
 	if (!mWindow) return false;
-	return (SDL_GetWindowFlags(mWindow) & SDL_WINDOW_MAXIMIZED) != 0;
+	// pseudo fullscreen reads as maximized and not fullscreen, as on Windows
+	return mPseudoFullScreen || (SDL_GetWindowFlags(mWindow) & SDL_WINDOW_MAXIMIZED) != 0;
 }
 bool SDL3WindowForm::GetMinimized() const
 {
@@ -1120,6 +1133,17 @@ void SDL3WindowForm::Maximize()
 {
 	if (!mWindow) return;
 	UpdateNormalRect();
+	// retail scripts do "pseudo fullscreen" as borderless + maximize; SDL refuses to maximize a non-resizable window,
+	// and a maximized window stays inside desktop panels, so use desktop fullscreen like a covering Win32 maximize
+	if (mBorderStyle == bsNone) {
+		mPseudoFullScreen = SDL_SetWindowFullscreen(mWindow, true);
+		SDL_SyncWindow(mWindow);
+		if (mPseudoFullScreen) FireExEvent(TJS_W("onMaximize"));
+		// queue onResize for after the caller's script: a hidden Wayland window gets its size only when shown, and
+		// that resize arrives while scripts still ignore it (window invisible / mid screen-mode change)
+		SendMessage(AM_DISPLAY_RESIZE, 0, 0);
+		return;
+	}
 	SDL_MaximizeWindow(mWindow);
 }
 void SDL3WindowForm::Minimize()
@@ -1130,7 +1154,13 @@ void SDL3WindowForm::Minimize()
 }
 void SDL3WindowForm::ShowRestore()
 {
-	if (mWindow) SDL_RestoreWindow(mWindow);
+	if (!mWindow) return;
+	if (mPseudoFullScreen) {
+		mPseudoFullScreen = false;
+		SDL_SetWindowFullscreen(mWindow, false);
+		SDL_SyncWindow(mWindow);
+	}
+	SDL_RestoreWindow(mWindow);
 }
 // 通常状態のときだけ現在値を控える。最大化中に呼ばれても上書きしない
 void SDL3WindowForm::UpdateNormalRect()
@@ -1243,7 +1273,12 @@ SDL3WindowForm::BringToFront()
 void
 SDL3WindowForm::SetFullScreenMode(bool b)
 {
-	if (mWindow) SDL_SetWindowFullscreen(mWindow, b);
+	if (mWindow) {
+		mFullScreen = SDL_SetWindowFullscreen(mWindow, b) ? b : GetFullScreenMode();
+		// Wayland applies it asynchronously; scripts read fullScreen back right away (fullScreened = fullScreen)
+		SDL_SyncWindow(mWindow);
+		if (!b) mPseudoFullScreen = false;
+	}
 	// フルスクリーン解除で SDL がウィンドウスタイルを復元し WS_MAXIMIZEBOX が
 	// 戻るため再適用 (非同期に復元される環境向けに LEAVE_FULLSCREEN でも呼ぶ)
 	if (!b) ApplyMaximizeBoxOption();
@@ -1253,7 +1288,8 @@ bool
 SDL3WindowForm::GetFullScreenMode() const
 {
 	if (!mWindow) return false;
-	return (SDL_GetWindowFlags(mWindow) & SDL_WINDOW_FULLSCREEN) != 0;
+	// the requested state, not SDL's flag: it lags behind until the compositor confirms
+	return mFullScreen;
 }
 
 void
@@ -1554,6 +1590,8 @@ SDL3WindowForm::AppEvent(const SDL_Event& event)
 			FireDeviceChanged(false);
 			break;
 		case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: {
+			mPseudoFullScreen = false;  // left by the compositor/user too
+			mFullScreen = false;
 			// スタイル復元で最大化ボタンが戻るのを抑える (SetFullScreenMode 参照)
 			ApplyMaximizeBoxOption();
 			break;
