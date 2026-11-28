@@ -126,6 +126,12 @@ static bool IsExistent(const char *path)
 // 従来と同じ appPath + "krkrz.exe" にフォールバックする。
 tjs_string MySDL3Application::ResolveExePath(const tjs_string& appPath) const
 {
+	// krkrz-le: run a retail title as if this binary were its exe (KRKRZ_LE_EXE=/path/to/game.exe)
+	if(const char *le = SDL_getenv("KRKRZ_LE_EXE"); le && *le) {
+		tjs_string exe;
+		TVPUtf8ToUtf16(exe, std::string(le));
+		return exe;
+	}
 #if defined(SDL_PLATFORM_WINDOWS)
 	wchar_t buf[1024];
 	const DWORD len = ::GetModuleFileNameW(NULL, buf, static_cast<DWORD>(std::size(buf)));
@@ -181,6 +187,9 @@ bool MySDL3Application::InitPath()
 		: g_AndroidAssetCacheDir;
 #else
 	std::string appPath = SDL_GetBasePath();
+	if(const char *le = SDL_getenv("KRKRZ_LE_EXE"); le && *le) {
+		appPath = std::filesystem::path(le).parent_path().string() + "/";
+	}
 #endif
 	char delimiter = appPath.back();
 
@@ -286,6 +295,10 @@ bool MySDL3Application::InitPath()
 	_PluginPath = _AppPath + TJS_W("plugin64/");
 #else
 	_PluginPath = _AppPath + TJS_W("plugin/");
+	// krkrz-le: the game's plugin/ holds Windows DLLs; native plugins live next to this binary
+	if(const char *le = SDL_getenv("KRKRZ_LE_EXE"); le && *le) {
+		TVPUtf8ToUtf16(_PluginPath, std::string(SDL_GetBasePath()) + "plugin/");
+	}
 #endif
 
 #if defined(SDL_PLATFORM_WINDOWS)
