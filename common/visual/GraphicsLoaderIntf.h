@@ -308,9 +308,8 @@ extern void TVPLoadGraphic(tTVPBaseBitmap *dest, const ttstr &name, tjs_int keyi
 	#define BI_BITFIELDS	3
 #endif
 
-#ifdef _WIN32
+// packed on every platform: the BMP file header is 14 bytes (unpacked it is 16 off Windows -> bad bfOffBits)
 #pragma pack(push, 1)
-#endif
 struct TVP_WIN_BITMAPFILEHEADER
 {
 	tjs_uint16	bfType;
@@ -333,9 +332,7 @@ struct TVP_WIN_BITMAPINFOHEADER
 	tjs_uint32	biClrUsed;
 	tjs_uint32	biClrImportant;
 };
-#ifdef _WIN32
 #pragma pack(pop)
-#endif
 
 enum tTVPBMPAlphaType
 {
