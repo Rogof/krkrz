@@ -40,6 +40,8 @@
 #include FT_TRUETYPE_UNPATENTED_H
 #include FT_SYNTHESIS_H
 #include FT_BITMAP_H
+#include FT_SFNT_NAMES_H
+#include FT_TRUETYPE_IDS_H
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
@@ -256,9 +258,9 @@ static void TVPLoadFont( FT_Open_Args& arg, std::vector<FontInfo*>& fonts, std::
 			FontInfo* info = new FontInfo();
 			fonts.push_back( info );
 			if( faces ) faces->push_back( wname );
+			tjs_uint styleflag = (face->style_flags&FT_STYLE_FLAG_ITALIC) ? TVP_TF_ITALIC : 0;
+			styleflag |= (face->style_flags&FT_STYLE_FLAG_BOLD ) ? TVP_TF_BOLD : 0;
 			if( fontmap ) {
-				tjs_uint styleflag = (face->style_flags&FT_STYLE_FLAG_ITALIC) ? TVP_TF_ITALIC : 0;
-				styleflag |= (face->style_flags&FT_STYLE_FLAG_BOLD ) ? TVP_TF_BOLD : 0;
 				fontmap->insert( std::map<FaceKey, FontInfo*>::value_type( FaceKey(wname,styleflag), info ) );
 			}
 			info->facename = wname;
@@ -301,23 +303,42 @@ static void TVPLoadFont( FT_Open_Args& arg, std::vector<FontInfo*>& fonts, std::
 					info->enc_flags |= TVP_ENC_APPLE_ROMAN;
 				}
 			}
-			// ファミリ名だけでも引けるようにする (Regular の書体に限る)。 face 名は
-			// "family style" 形式なので、 OS のフォント名 ("Meiryo" 等) や fonts.json の
-			// family 名で指定されると一致しなかった
-			if( std::string(face->style_name) == "Regular" ) {
+			std::vector<tjs_string> names{ wname };
+			auto addAlias = [&]( const tjs_string& name ) {
+				if( name.empty() || std::find( names.begin(), names.end(), name ) != names.end() ) return;
+				names.push_back( name );
+				FontInfo* ainfo = new FontInfo( *info );
+				ainfo->facename = name;
+				fonts.push_back( ainfo );
+				if( faces ) faces->push_back( name );
+				if( fontmap ) {
+					fontmap->insert( std::map<FaceKey, FontInfo*>::value_type( FaceKey(name,styleflag), ainfo ) );
+				}
+			};
+			// Keep the FreeType family alias for regular faces, including non-SFNT fonts.
+			if( styleflag == 0 ) {
 				tjs_string fname;
 				TVPEncodeUTF8ToUTF16( fname, std::string(face->family_name) );
-				if( !fname.empty() && fname != wname ) {
-					FontInfo* ainfo = new FontInfo( *info );
-					ainfo->facename = fname;
-					fonts.push_back( ainfo );
-					if( faces ) faces->push_back( fname );
-					if( fontmap ) {
-						tjs_uint styleflag = (face->style_flags&FT_STYLE_FLAG_ITALIC) ? TVP_TF_ITALIC : 0;
-						styleflag |= (face->style_flags&FT_STYLE_FLAG_BOLD ) ? TVP_TF_BOLD : 0;
-						fontmap->insert( std::map<FaceKey, FontInfo*>::value_type( FaceKey(fname,styleflag), ainfo ) );
-					}
+				addAlias( fname );
+			}
+
+			tjs_string style;
+			TVPEncodeUTF8ToUTF16( style, info->stylename );
+			FT_UInt name_count = FT_Get_Sfnt_Name_Count( face );
+			for( FT_UInt i = 0; i < name_count; i++ ) {
+				FT_SfntName record;
+				if( FT_Get_Sfnt_Name( face, i, &record ) != 0 ||
+					record.platform_id != TT_PLATFORM_MICROSOFT ||
+					(record.name_id != TT_NAME_ID_FONT_FAMILY && record.name_id != TT_NAME_ID_PREFERRED_FAMILY) ||
+					!record.string || !record.string_len || record.string_len % 2 ) continue;
+
+				tjs_string family;
+				for( FT_UInt j = 0; j < record.string_len; j += 2 ) {
+					family += static_cast<tjs_char>( (record.string[j] << 8) | record.string[j + 1] );
 				}
+				if( family.find( tjs_char(0) ) != tjs_string::npos ) continue;
+				addAlias( family );
+				if( !style.empty() ) addAlias( family + TJS_W(" ") + style );
 			}
 		}
 		if(face) FT_Done_Face(face), face = nullptr;
@@ -461,7 +482,9 @@ tBaseFreeTypeFace* tTVPFreeTypeFaceList::GetFace( const tjs_string& facename, tj
 	// システムフォントから探索	
 	FaceKey key( facename, options&( TVP_TF_ITALIC | TVP_TF_BOLD ) );
 	auto i = systemfont_.find( key );
-	if( i != systemfont_.end() ) {
+	// Fall back to the first style for this family, with regular (flag 0) first.
+	if( i == systemfont_.end() ) i = systemfont_.lower_bound( FaceKey(facename,0) );
+	if( i != systemfont_.end() && i->first.name_ == facename ) {
 		FontInfo* font = i->second;
 		return new tGenericFreeTypeFace( font->path, facename, font->index );
 	}
