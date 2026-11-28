@@ -6290,6 +6290,14 @@ tTVPBaseBitmap * tTJSNI_BaseLayer::Complete(const tTVPRect & rect)
 	ur.Or(rect);
 	InternalComplete(ur, &drawable); // complete cache
 
+	// krkrz-le: compositing a visible child can leave the cache as the even-width-aligned temporary bitmap
+	// (919 -> 920 px). piledCopy then hands that wider bitmap to its destination and crossfades between
+	// "equal" layers fail (e.g. a name box: "Transition layer size mismatch 919x51 and 920x51").
+	// Restore the invariant that the cache matches the main image; the composited pixels are kept.
+	if(MainImage && (CacheBitmap->GetWidth() != MainImage->GetWidth() ||
+		CacheBitmap->GetHeight() != MainImage->GetHeight()))
+		CacheBitmap->SetSize(MainImage->GetWidth(), MainImage->GetHeight(), true);
+
 	return CacheBitmap;
 }
 //---------------------------------------------------------------------------
