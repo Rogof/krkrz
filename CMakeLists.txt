@@ -1312,6 +1312,16 @@ target_compile_definitions(${EXENAME} PRIVATE
 	${KRKRZ_DEFINES_DAP}
 )
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND KRKRZ_USE_MOVIE AND KRKRZ_LE_ENGINE_EXTRA)
+	find_package(PkgConfig REQUIRED)
+	pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
+		libavformat libavcodec libavutil libswscale libswresample)
+	target_sources(${EXENAME} PRIVATE "${KRKRZ_LE_ENGINE_EXTRA}/FFmpegMoviePlayer.cpp")
+	target_include_directories(${EXENAME} PRIVATE "${KRKRZ_LE_ENGINE_EXTRA}")
+	target_compile_definitions(${EXENAME} PRIVATE KRKRZ_LE_FFMPEG_MOVIE)
+	target_link_libraries(${EXENAME} PRIVATE PkgConfig::FFMPEG)
+endif()
+
 target_link_libraries( ${EXENAME} PRIVATE
 	freetype
 	${KRKRZ_LIB_GLYPHWARE}

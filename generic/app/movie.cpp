@@ -5,10 +5,14 @@
 
 #include "IMoviePlayer.h"
 #include "MovieAudioSinkAdapter.h"
+#ifdef KRKRZ_LE_FFMPEG_MOVIE
+#include "FFmpegMoviePlayer.h"
+#else
 #include "Mpeg1MoviePlayer.h"       // MPEG-1 (.mpg/.mpeg) = pl_mpeg 内蔵プレイヤ
 
 #include <vector>
 #include <cstdio>
+#endif
 #include <atomic>
 
 // ラッピング処理
@@ -35,7 +39,11 @@ class tTVPMoviePlayer : public iTVPMoviePlayer {
     // GPU 側で YUV→RGB する経路用。generic backend (webm/mpeg=libvpx/pl_mpeg) は I420 出力。
     mUseYUV = preferYUV;
     param.videoColorFormat = preferYUV ? IMoviePlayer::COLOR_I420 : IMoviePlayer::COLOR_BGRA;
+#ifdef KRKRZ_LE_FFMPEG_MOVIE
+    mPlayer = CreateFFmpegMoviePlayer(filename, param, IMoviePlayer::CreateMoviePlayer);
+#else
     mPlayer = IMoviePlayer::CreateMoviePlayer(filename, param);
+#endif
     if (!mPlayer) {
       return false;
     }
@@ -48,7 +56,11 @@ class tTVPMoviePlayer : public iTVPMoviePlayer {
     param.audioSink        = &mSink;
     mUseYUV = preferYUV;
     param.videoColorFormat = preferYUV ? IMoviePlayer::COLOR_I420 : IMoviePlayer::COLOR_BGRA;
+#ifdef KRKRZ_LE_FFMPEG_MOVIE
+    mPlayer = CreateFFmpegMoviePlayer(stream, param, IMoviePlayer::CreateMoviePlayer);
+#else
     mPlayer = IMoviePlayer::CreateMoviePlayer(stream, param);
+#endif
     if (!mPlayer) {
       return false;
     }
@@ -207,6 +219,7 @@ TVPCreateMoviePlayer(const tjs_char *filename, bool preferYUV)
   std::string nfilename;
   TVPUtf16ToUtf8(nfilename, filename);
 
+#ifndef KRKRZ_LE_FFMPEG_MOVIE
   // MPEG-1 (.mpg/.mpeg) は movie-player (webm 専用) では扱えないので pl_mpeg 内蔵
   // プレイヤへ振り分ける。pl_mpeg は全データを要するのでファイルを丸読みする。
   if (TVPIsMpeg1Path(nfilename.c_str())) {
@@ -224,6 +237,7 @@ TVPCreateMoviePlayer(const tjs_char *filename, bool preferYUV)
     fclose(fp);
     return TVPCreateMpeg1MoviePlayer(std::move(data), preferYUV);
   }
+#endif
 
   tTVPMoviePlayer *player =  new tTVPMoviePlayer();
   if (player->Open(nfilename.c_str(), preferYUV)) {
@@ -237,6 +251,7 @@ TVPCreateMoviePlayer(const tjs_char *filename, bool preferYUV)
 iTVPMoviePlayer*
 TVPCreateMoviePlayer(IMovieReadStream *stream, const char *filename, bool preferYUV)
 {
+#ifndef KRKRZ_LE_FFMPEG_MOVIE
   // MPEG-1 (.mpg/.mpeg) は pl_mpeg 内蔵プレイヤへ。pl_mpeg は全データを要するので
   // ストリームを丸読みする。所有権契約 (成功時のみ callee が stream を release、
   // 失敗時は呼び出し側が release) を守るため、読み込みでは release せず、player 生成が
@@ -260,6 +275,9 @@ TVPCreateMoviePlayer(IMovieReadStream *stream, const char *filename, bool prefer
     if (p) { stream->Release(); return p; }
     return nullptr;   // 失敗: stream は呼び出し側が release する
   }
+#else
+  (void)filename;
+#endif
 
   tTVPMoviePlayer *player = new tTVPMoviePlayer();
   if (player->OpenStream(stream, preferYUV)) {
