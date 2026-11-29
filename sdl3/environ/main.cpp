@@ -41,6 +41,9 @@
 #include <vector>
 #include <SDL3/SDL_filesystem.h>  // SDL_GetBasePath / SDL_GetPathInfo (ANGLE)
 #include <SDL3/SDL_hints.h>
+#ifdef KRKRZ_LE_HXV4
+#include "Hxv4.h"
+#endif
 
 // 最後に押されたパッドをメインパッドにする
 // 0: 無効 (旧挙動: 最初に認識されたパッドを保持、それが切断されない限り別パッドに
@@ -341,6 +344,14 @@ static SDL_AssertState SDLCALL TVPSDLAssertionHandler(const SDL_AssertData *data
 
 SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
 {
+#ifdef KRKRZ_LE_HXV4
+	// krkrz-le: KRKRZ_LE_HXV4_HARVEST=<keys.json> collects Hxv4 name candidates from the archives next to
+	// KRKRZ_LE_EXE into that file and exits without starting the engine
+	if(const char *keys = SDL_getenv("KRKRZ_LE_HXV4_HARVEST"); keys && *keys) {
+		const char *exe = SDL_getenv("KRKRZ_LE_EXE");
+		return hxv4::Harvest(keys, exe ? exe : "") ? SDL_APP_SUCCESS : SDL_APP_FAILURE;
+	}
+#endif
 	SDL_SetAssertionHandler(TVPSDLAssertionHandler, nullptr);
 #ifdef KRKRZ_SDLMEMORY_STAT
     // SDL3 内部の malloc/calloc/realloc/free を本体の Sdl collector に redirect。

@@ -1352,7 +1352,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND KRKRZ_LE_ENGINE_EXTRA)
 	target_sources(${EXENAME} PRIVATE "${KRKRZ_LE_ENGINE_EXTRA}/Hxv4.cpp")
 	target_include_directories(${EXENAME} PRIVATE "${KRKRZ_LE_ENGINE_EXTRA}")
 	target_compile_definitions(${EXENAME} PRIVATE KRKRZ_LE_HXV4)
-	target_link_libraries(${EXENAME} PRIVATE OpenSSL::Crypto)
+	target_link_libraries(${EXENAME} PRIVATE OpenSSL::Crypto ICU::uc)
 endif()
 
 # 外枠 (iOS など) がターゲット定義ディレクトリ内で処理したいこと
