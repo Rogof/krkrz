@@ -31,6 +31,7 @@
 #include <SDL3/SDL_main.h>
 #else
 #include <SDL3/SDL_init.h>   // SDL_AppResult / SDL_App* コールバック型
+#include <SDL3/SDL.h>
 #include <SDL3/SDL_events.h>
 #include <emscripten.h>
 #endif
@@ -327,8 +328,20 @@ extern void DoneStorageSystem();
 // 機種別グローバル初期化処理（実体は各プラットフォーム別の app ファイルで定義）
 extern void TVPAppInit(int argc, char *argv[]);
 
+// SDL's default assertion handler shows a dialog and aborts. SDL also asserts on recoverable API misuse:
+// e.g. SDL 3.4's GPU renderer sets a viewport for the new window size before the swapchain follows (first
+// frame after switching to a larger fullscreen window), and SDL just skips that call. Log each assertion once
+// and continue; with the SDL_ASSERT hint set (abort/break/...) SDL's own handler decides.
+static SDL_AssertState SDLCALL TVPSDLAssertionHandler(const SDL_AssertData *data, void *)
+{
+	if (SDL_GetHint("SDL_ASSERT")) return SDL_GetDefaultAssertionHandler()(data, nullptr);
+	TVPLOG_ERROR("SDL assertion '{}' at {} ({}:{}), ignored", data->condition, data->function, data->filename, data->linenum);
+	return SDL_ASSERTION_ALWAYS_IGNORE;
+}
+
 SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
 {
+	SDL_SetAssertionHandler(TVPSDLAssertionHandler, nullptr);
 #ifdef KRKRZ_SDLMEMORY_STAT
     // SDL3 内部の malloc/calloc/realloc/free を本体の Sdl collector に redirect。
     // SDL_Init / SDL_LogInfo 等あらゆる SDL 関数より前で差し替える必要がある
