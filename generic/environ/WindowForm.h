@@ -2,6 +2,7 @@
 #ifndef __WINDOW_FORM_H__
 #define __WINDOW_FORM_H__
 
+#include <vector>
 #include "TouchPoint.h"
 #include "VelocityTracker.h"
 #include "tvpinputdefs.h"
@@ -21,6 +22,13 @@ enum tTVPModalResult {
 
 typedef unsigned long TShiftState;
 extern tjs_uint32 TVP_TShiftState_To_uint32(TShiftState state);
+
+//! カーソルファイルを展開した画像 (ARGB, 上から下)。 ID は TVPGetCursor が返す 2 以上の値
+struct tTVPCursorImage {
+	tjs_int Width = 0, Height = 0, HotX = 0, HotY = 0;
+	std::vector<tjs_uint32> Pixels;
+};
+extern const tTVPCursorImage *TVPGetCursorImage(tjs_int id);
 extern TShiftState TVP_TShiftState_From_uint32(tjs_uint32 state);
 
 //---------------------------------------------------------------------------
@@ -174,8 +182,8 @@ public:
 	void OnMouseWheel( int delta, int shift, int x, int y );
 
 	// マウスカーソル
-	void SetDefaultMouseCursor() {}
-	void SetMouseCursor(tjs_int handle) {}
+	void SetDefaultMouseCursor() { SetCursorShape(0); }
+	void SetMouseCursor(tjs_int handle) { SetCursorShape(handle); }
 	void HideMouseCursor();
 	void SetMouseCursorState(tTVPMouseCursorState mcs);
 	tTVPMouseCursorState GetMouseCursorState() const;
@@ -192,6 +200,8 @@ public:
 	virtual void GetCursorPos(tjs_int &x, tjs_int &y);
 	virtual void SetCursorPos(tjs_int x, tjs_int y);
 	virtual void SetCursorVisible(bool visible) {};
+	//! krkr cursor constant (crArrow = -2 ...; 0 = default)
+	virtual void SetCursorShape(tjs_int cursor) {}
 
 	void UpdateCursorPos(tjs_int x, tjs_int y); //< カーソル設定後処理
 

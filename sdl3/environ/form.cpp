@@ -1317,8 +1317,58 @@ SDL3WindowForm::SetCursorVisible(bool visible)
 {
 	// SDL のカーソル表示はプロセスグローバル (ウィンドウ単位ではない)。
 	// TTVPWindowForm::SetMouseCursorState が状態変化時のみ呼んでくる。
-	if (visible) SDL_ShowCursor();
-	else         SDL_HideCursor();
+	if (visible && !mCursorNone) SDL_ShowCursor();
+	else                         SDL_HideCursor();
+}
+
+void
+SDL3WindowForm::SetCursorShape(tjs_int cursor)
+{
+	// krkr cursor constants (SysInitScript.tjs: crDefault = 0 ... crSizeAll = -22), mapped as in
+	// win32/environ/MouseCursor.cpp. 2 and up are cursor files loaded by TVPGetCursor.
+	static const SDL_SystemCursor map[] = {
+		SDL_SYSTEM_CURSOR_MOVE,        // -22 crSizeAll
+		SDL_SYSTEM_CURSOR_POINTER,     // -21 crHandPoint
+		SDL_SYSTEM_CURSOR_DEFAULT,     // -20 crHelp
+		SDL_SYSTEM_CURSOR_PROGRESS,    // -19 crAppStart
+		SDL_SYSTEM_CURSOR_NOT_ALLOWED, // -18 crNo
+		SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_DEFAULT,
+		SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_DEFAULT, // -17..-12
+		SDL_SYSTEM_CURSOR_WAIT,        // -11 crHourGlass
+		SDL_SYSTEM_CURSOR_DEFAULT,     // -10 crUpArrow
+		SDL_SYSTEM_CURSOR_EW_RESIZE,   // -9 crSizeWE
+		SDL_SYSTEM_CURSOR_NWSE_RESIZE, // -8 crSizeNWSE
+		SDL_SYSTEM_CURSOR_NS_RESIZE,   // -7 crSizeNS
+		SDL_SYSTEM_CURSOR_NESW_RESIZE, // -6 crSizeNESW
+		SDL_SYSTEM_CURSOR_MOVE,        // -5 crSize
+		SDL_SYSTEM_CURSOR_TEXT,        // -4 crIBeam
+		SDL_SYSTEM_CURSOR_CROSSHAIR,   // -3 crCross
+		SDL_SYSTEM_CURSOR_DEFAULT,     // -2 crArrow
+	};
+	static SDL_Cursor *cache[SDL_SYSTEM_CURSOR_COUNT];
+	const bool none = cursor == -1;
+	if (none != mCursorNone) {
+		mCursorNone = none;
+		SetCursorVisible(GetMouseCursorState() == mcsVisible);
+	}
+	if (none) return;
+	if (const tTVPCursorImage *img = TVPGetCursorImage(cursor)) {
+		static std::vector<SDL_Cursor *> files; // TVPGetCursor の ID - 2 で引く
+		size_t i = (size_t)(cursor - 2);
+		if (files.size() <= i) files.resize(i + 1, nullptr);
+		if (!files[i]) {
+			SDL_Surface *surface = SDL_CreateSurfaceFrom(img->Width, img->Height, SDL_PIXELFORMAT_ARGB8888,
+				const_cast<tjs_uint32 *>(img->Pixels.data()), img->Width * 4);
+			if (surface) {
+				files[i] = SDL_CreateColorCursor(surface, img->HotX, img->HotY);
+				SDL_DestroySurface(surface);
+			}
+		}
+		if (files[i]) { SDL_SetCursor(files[i]); return; }
+	}
+	SDL_SystemCursor id = (cursor >= -22 && cursor <= -2) ? map[cursor + 22] : SDL_SYSTEM_CURSOR_DEFAULT;
+	if (!cache[id]) cache[id] = SDL_CreateSystemCursor(id);
+	if (cache[id]) SDL_SetCursor(cache[id]);
 }
 
 void

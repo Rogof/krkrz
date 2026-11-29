@@ -11,6 +11,8 @@
 #include "tjsCommHead.h"
 
 #include <algorithm>
+#include <memory>
+#include <vector>
 #include "MsgIntf.h"
 #include "WindowIntf.h"
 #include "LayerIntf.h"
@@ -40,9 +42,79 @@ void TVPPostWindowMessage(void *window, tjs_uint32 message, tjs_uint64 wparam, t
 //---------------------------------------------------------------------------
 // Mouse Cursor management
 //---------------------------------------------------------------------------
+// カーソルファイル (.cur) は ARGB に展開して保持し、ネイティブカーソルの生成は
+// フォーム側 (SetCursorShape) が TVPGetCursorImage で引いて行う。
+// ID は 2 から (組み込み定数の最後が crHBeam = 1)。
+static std::vector<tTVPCursorImage> TVPCursorImages;
+static tTJSHashTable<ttstr, tjs_int> TVPCursorTable;
+//---------------------------------------------------------------------------
+// .cur (ICO 形式, type 2) を展開。32x32 の項目を優先 (Windows の 100% 表示サイズ)。
+// shortcut: 32/24bpp の DIB のみ (パレット形式・PNG 項目は不可)。必要になったら追加
+bool TVPDecodeCursorFile(const std::vector<tjs_uint8> &d, tTVPCursorImage &img)
+{
+	auto u16 = [&](size_t o) { return (tjs_uint)(d[o] | d[o + 1] << 8); };
+	auto u32 = [&](size_t o) { return (tjs_uint)(u16(o) | u16(o + 2) << 16); };
+	if (d.size() < 6 || u16(0) != 0 || u16(2) != 2) return false;
+	tjs_uint count = u16(4);
+	if (count == 0 || d.size() < 6 + 16 * (size_t)count) return false;
+	size_t entry = 6;
+	for (tjs_uint i = 0; i < count; i++)
+		if (d[6 + 16 * i] == 32) { entry = 6 + 16 * i; break; }
+	size_t off = u32(entry + 12), size = u32(entry + 8);
+	if (off + 40 > d.size() || size > d.size() - off) return false;
+	tjs_int w = (tjs_int)u32(off + 4), h = (tjs_int)u32(off + 8) / 2; // DIB の高さは XOR + AND
+	tjs_uint bpp = u16(off + 14);
+	if (w <= 0 || h <= 0 || w > 256 || h > 256 || (bpp != 32 && bpp != 24) || u32(off + 16) != 0) return false;
+	size_t xorPitch = ((w * bpp / 8) + 3) & ~3u, andPitch = ((w + 31) / 32) * 4;
+	size_t xorOff = off + u32(off), andOff = xorOff + xorPitch * h;
+	if (andOff + andPitch * h > d.size()) return false;
+	img.Width = w; img.Height = h;
+	img.HotX = (tjs_int)u16(entry + 4); img.HotY = (tjs_int)u16(entry + 6);
+	img.Pixels.assign((size_t)w * h, 0);
+	std::vector<bool> opaque((size_t)w * h);
+	bool hasAlpha = false;
+	for (tjs_int y = 0; y < h; y++) {
+		const tjs_uint8 *row = &d[xorOff + xorPitch * (h - 1 - y)]; // DIB は下から上
+		const tjs_uint8 *mask = &d[andOff + andPitch * (h - 1 - y)];
+		for (tjs_int x = 0; x < w; x++) {
+			const tjs_uint8 *p = row + x * (bpp / 8);
+			tjs_uint32 a = bpp == 32 ? p[3] : 0;
+			hasAlpha |= a != 0;
+			opaque[(size_t)y * w + x] = !(mask[x / 8] & (0x80 >> (x % 8)));
+			img.Pixels[(size_t)y * w + x] = (a << 24) | (p[2] << 16) | (p[1] << 8) | p[0];
+		}
+	}
+	// アルファを持つ画像はそれに従う。持たない (24bpp / 全 0) ときは AND マスク (0 = 不透明) で抜く
+	if (!hasAlpha)
+		for (size_t i = 0; i < img.Pixels.size(); i++)
+			img.Pixels[i] = opaque[i] ? (img.Pixels[i] | 0xff000000) : 0;
+	return true;
+}
+//---------------------------------------------------------------------------
 tjs_int TVPGetCursor(const ttstr & name)
 {
-	return 0;	// not supported yet. always default.
+	ttstr place(TVPSearchPlacedPath(name));
+	if (tjs_int *id = TVPCursorTable.Find(place)) return *id;
+
+	std::unique_ptr<iTJSBinaryStream> stream(TVPCreateStream(place, TJS_BS_READ));
+	std::vector<tjs_uint8> data((size_t)stream->GetSize());
+	if (!data.empty() && stream->Read(data.data(), (tjs_uint)data.size()) != data.size()) data.clear();
+	tTVPCursorImage img;
+	tjs_int id = 0; // 読めないときは既定カーソル
+	if (TVPDecodeCursorFile(data, img)) {
+		TVPCursorImages.push_back(std::move(img));
+		id = (tjs_int)TVPCursorImages.size() + 1;
+	} else {
+		TVPAddLog(TJS_W("(warning) unsupported mouse cursor file: ") + place);
+	}
+	TVPCursorTable.Add(place, id);
+	return id;
+}
+//---------------------------------------------------------------------------
+const tTVPCursorImage *TVPGetCursorImage(tjs_int id)
+{
+	size_t i = (size_t)(id - 2);
+	return id >= 2 && i < TVPCursorImages.size() ? &TVPCursorImages[i] : nullptr;
 }
 
 //---------------------------------------------------------------------------

@@ -40,6 +40,7 @@ protected:
 	bool mExEventEnabled;       //!< registerExEvent() したか
 	bool mDeviceChangeEnabled;  //!< registerDeviceChange() したか
 	bool mMoveDisabled;         //!< SDL には移動を止める口が無いので値の保持だけ
+	bool mCursorNone = false;    //!< crNone (-1): Layer.cursor でカーソルを消している
 	bool mResizeDisabled;       //!< borderStyle と合わせて SDL_SetWindowResizable へ
 	//! 最大化 / 最小化していないときの外形矩形。SDL は覚えていないので自前で追う
 	bool mHasNormalRect;
@@ -170,6 +171,7 @@ public:
 	// マウスカーソル表示/非表示 (SetMouseCursorState mcsTempHidden/mcsHidden の
 	// 実体)。 基底は空実装なので SDL 側で SDL_HideCursor/ShowCursor に接続する。
 	virtual void SetCursorVisible(bool visible);
+	virtual void SetCursorShape(tjs_int cursor);
 
 	virtual void SetEnableTouch( bool b );
 	virtual bool GetEnableTouch() const;
