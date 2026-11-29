@@ -27,6 +27,8 @@
 #include <stdio.h>
 #include <string>
 #include <unordered_map>
+#include <vector>
+#include <cstring>
 
 // ----------------------------------------------------
 // glad 初期化用
@@ -129,6 +131,97 @@ static void TVPUpdateBaselineTextInput(SDL_Window* window, tTVPImeMode imeMode)
 	}
 }
 
+// krkrz-le: the largest icon of the retail exe's first RT_GROUP_ICON (KRKRZ_LE_EXE), as a surface for
+// SDL_SetWindowIcon (on Wayland SDL sends it through xdg_toplevel_icon_v1). PNG or 24/32-bit DIB entries;
+// shortcut: paletted (<= 8 bpp) DIB icons are not decoded, add them if a title only ships those.
+static SDL_Surface *TVPLoadExeIcon(const char *path)
+{
+	auto u16 = [](const uint8_t *p) { return (uint32_t)(p[0] | (p[1] << 8)); };
+	auto u32 = [](const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); };
+	SDL_IOStream *io = SDL_IOFromFile(path, "rb");
+	if(!io) return nullptr;
+	std::vector<uint8_t> h(65536);   // DOS + PE headers + section table
+	h.resize(SDL_ReadIO(io, h.data(), h.size()));
+	auto inH = [&](uint64_t ofs, uint64_t len) { return ofs + len <= h.size(); };
+	std::vector<uint8_t> r;           // the resource section from its start RVA
+	uint32_t rsrcRva = 0;
+	if(inH(0, 64)) {
+		const uint32_t pe = u32(&h[0x3c]);
+		if(inH(pe, 24) && !memcmp(&h[pe], "PE\0\0", 4)) {
+			const uint32_t nsec = u16(&h[pe + 6]), optSize = u16(&h[pe + 20]), opt = pe + 24;
+			const uint32_t dd = opt + (inH(opt, 2) && u16(&h[opt]) == 0x20b ? 112 : 96);
+			if(dd + 24 <= opt + optSize && inH(dd, 24)) rsrcRva = u32(&h[dd + 16]);
+			for(uint32_t i = 0; rsrcRva && i < nsec && inH(opt + optSize + (i + 1) * 40ull, 0); i++) {
+				const uint8_t *s = &h[opt + optSize + i * 40];
+				const uint32_t va = u32(s + 12), raw = u32(s + 16), ptr = u32(s + 20);
+				if(rsrcRva < va || rsrcRva - va >= raw) continue;
+				r.resize(raw - (rsrcRva - va));
+				if(SDL_SeekIO(io, (Sint64)ptr + (rsrcRva - va), SDL_IO_SEEK_SET) < 0 ||
+				   SDL_ReadIO(io, r.data(), r.size()) != r.size()) r.clear();
+				break;
+			}
+		}
+	}
+	SDL_CloseIO(io);
+	auto in = [&](uint64_t ofs, uint64_t len) { return ofs + len <= r.size(); };
+	// OffsetToData of the entry with this id (first entry if id < 0) in the directory at dir, or -1
+	auto entry = [&](uint32_t dir, int64_t id) -> int64_t {
+		if(!in(dir, 16)) return -1;
+		const uint32_t n = u16(&r[dir + 12]) + u16(&r[dir + 14]);
+		for(uint32_t i = 0; i < n && in(dir + 16 + i * 8ull, 8); i++) {
+			const uint8_t *e = &r[dir + 16 + i * 8];
+			if(id < 0 || u32(e) == (uint32_t)id) return u32(e + 4);
+		}
+		return -1;
+	};
+	// type / name / first language → data bytes
+	auto leaf = [&](int64_t type, int64_t name, const uint8_t *&p, uint32_t &len) {
+		int64_t a = entry(0, type);
+		if(a < 0 || !(a & 0x80000000)) return false;
+		a = entry(a & 0x7fffffff, name);
+		if(a < 0 || !(a & 0x80000000)) return false;
+		a = entry(a & 0x7fffffff, -1);
+		if(a < 0 || (a & 0x80000000) || !in(a, 8)) return false;
+		const uint32_t rva = u32(&r[a]);
+		len = u32(&r[a + 4]);
+		if(rva < rsrcRva || !in(rva - rsrcRva, len)) return false;
+		p = &r[rva - rsrcRva];
+		return true;
+	};
+	const uint8_t *g, *p;
+	uint32_t glen, len;
+	if(!leaf(14, -1, g, glen) || glen < 6) return nullptr;   // RT_GROUP_ICON
+	int64_t best = -1, bestScore = -1;
+	for(uint32_t i = 0; i < u16(g + 4) && 6 + (i + 1) * 14 <= glen; i++) {
+		const uint8_t *e = g + 6 + i * 14;
+		const int64_t score = (e[0] ? e[0] : 256) * 64 + u16(e + 6);   // width, then bit count
+		if(score > bestScore) { bestScore = score; best = u16(e + 12); }
+	}
+	if(best < 0 || !leaf(3, best, p, len) || len < 40) return nullptr;   // RT_ICON
+	if(!memcmp(p, "\x89PNG", 4)) return SDL_LoadPNG_IO(SDL_IOFromConstMem(p, len), true);
+	const int32_t w = (int32_t)u32(p + 4), ht = (int32_t)u32(p + 8) / 2;   // height covers XOR + AND masks
+	const uint32_t bpp = u16(p + 14), off = u32(p) + u32(p + 32) * 4;
+	if(w <= 0 || w > 1024 || ht <= 0 || ht > 1024 || u32(p + 16) != 0 || (bpp != 24 && bpp != 32)) return nullptr;
+	const uint32_t xs = (w * bpp + 31) / 32 * 4, as = (w + 31) / 32 * 4;
+	if((uint64_t)off + (uint64_t)xs * ht > len) return nullptr;
+	const bool hasMask = (uint64_t)off + (uint64_t)(xs + as) * ht <= len;
+	bool anyAlpha = false;
+	for(int32_t y = 0; bpp == 32 && y < ht; y++)
+		for(int32_t x = 0; x < w; x++) anyAlpha |= p[off + y * xs + x * 4 + 3] != 0;
+	SDL_Surface *s = SDL_CreateSurface(w, ht, SDL_PIXELFORMAT_ARGB8888);
+	if(!s) return nullptr;
+	for(int32_t y = 0; y < ht; y++) {
+		const uint8_t *src = p + off + (ht - 1 - y) * xs, *mask = p + off + xs * ht + (ht - 1 - y) * as;   // bottom-up
+		uint32_t *dst = (uint32_t *)((uint8_t *)s->pixels + y * s->pitch);
+		for(int32_t x = 0; x < w; x++) {
+			const uint8_t *c = src + x * (bpp / 8);
+			uint32_t a = anyAlpha ? c[3] : (hasMask && (mask[x / 8] & (0x80 >> (x % 8))) ? 0 : 255);
+			dst[x] = (a << 24) | ((uint32_t)c[2] << 16) | ((uint32_t)c[1] << 8) | c[0];
+		}
+	}
+	return s;
+}
+
 SDL3WindowForm::SDL3WindowForm(class tTJSNI_Window* win)
  : TTVPWindowForm(win)
  , mWindow(nullptr)
@@ -189,6 +282,11 @@ SDL3WindowForm::SDL3WindowForm(class tTJSNI_Window* win)
 		// ウィンドウのユーザーデータとして自身を設定
 		//SDL_SetWindowFullscreen(mWindow, true);
 		SDL_SetPointerProperty(SDL_GetWindowProperties(mWindow), "form", this);
+		if(const char *le = SDL_getenv("KRKRZ_LE_EXE"); le && *le) {
+			static SDL_Surface *icon = TVPLoadExeIcon(le);   // shared by every window of the run
+			if(!icon) TVPLOG_INFO("krkrz-le: no usable icon in {}", le);
+			else if(!SDL_SetWindowIcon(mWindow, icon)) TVPLOG_INFO("krkrz-le: window icon not set: {}", SDL_GetError());
+		}
 		// -display= 指定があれば、まだ非表示のうちに目的のディスプレイへ移して
 		// おく (スクリプトが位置を指定した場合は初回表示時に再度寄せ直す)
 		TVPMoveWindowToStartupDisplay(mWindow);
