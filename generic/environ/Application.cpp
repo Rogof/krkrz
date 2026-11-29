@@ -144,6 +144,7 @@ tTVPApplication::InitArgs(int argc, tjs_char **argv)
 }
 
 extern void TVPLoadStaticPluigins(void);
+extern void TVPLoadPluigins(void);
 
 // メッセージ資材 (messages*.json) の読み込み。1 回だけ読む (読めたら以降は何もしない)。
 // 起動オプションの解決 (TVPGetCommandLine) は設定ファイルの読み込み結果などを
@@ -258,7 +259,7 @@ bool tTVPApplication::InitializeApplication()
 		SetTitle( tjs_string(TVPKirikiri) );
 
 #ifndef TVP_IGNORE_LOAD_TPM_PLUGIN
-//		TVPLoadPluigins(); // load plugin module *.tpm
+		TVPLoadPluigins(); // load plugin module *.tpm (native modules named after them)
 #endif
 
 		// 静的リンクされたプラグインのロード

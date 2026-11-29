@@ -371,7 +371,45 @@ bool tTVPPlugin::Uninit()
 }
 
 //---------------------------------------------------------------------------
-tjs_int TVPGetAutoLoadPluginCount() { return 0; }
+static tjs_int TVPAutoLoadPluginCount = 0;
+tjs_int TVPGetAutoLoadPluginCount() { return TVPAutoLoadPluginCount; }
+//---------------------------------------------------------------------------
+void TVPLoadPluigins(void)
+{
+	// Same search as the Windows version: *.tpm in (exe folder), (exe folder)/system/, (exe folder)/plugin/
+	// and the plugin folder, loaded in file-name order. A .tpm shipped with a Windows title is a Windows DLL:
+	// load the native module of the same base name (static plugin or lib<name>.so) when there is one.
+	tjs_string exedir = Application->ExePath();
+	exedir = exedir.substr(0, exedir.find_last_of(TJS_W('/')) + 1);
+	std::vector<tjs_string> dirs = { exedir, exedir + TJS_W("system/"), exedir + TJS_W("plugin/") };
+	if (std::find(dirs.begin(), dirs.end(), Application->PluginPath()) == dirs.end() && !Application->PluginPath().empty())
+		dirs.push_back(Application->PluginPath());
+
+	std::vector<tjs_string> names;
+	for (const tjs_string &dir : dirs) {
+		TVPGetLocalFolderListAt(ttstr(dir.c_str()), [&](const tjs_char *name, bool isDir) {
+			tjs_string n(name);
+			if (isDir || n.size() <= 4) return;
+			tjs_string ext = n.substr(n.size() - 4);
+			for (auto &c : ext) if (c >= TJS_W('A') && c <= TJS_W('Z')) c += TJS_W('a') - TJS_W('A');
+			if (ext == TJS_W(".tpm")) names.push_back(n);
+		}, false);
+	}
+	std::sort(names.begin(), names.end());
+
+	for (const tjs_string &n : names) {
+		// "<name>.dll" resolves to the platform library name (lib<name>.so) as well as to a static plugin
+		ttstr base(n.substr(0, n.size() - 4).c_str());
+		base += TJS_W(".dll");
+		if (!TVPCanLoadPlugin(base)) {
+			TVPAddImportantLog(ttstr(TJS_W("(info) ")) + ttstr(n.c_str()) + TJS_W(": no native module, skipped"));
+			continue;
+		}
+		TVPAddImportantLog(ttstr(TJS_W("(info) Loading ")) + ttstr(n.c_str()) + TJS_W(" -> ") + base);
+		TVPLoadPlugin(base);
+		TVPAutoLoadPluginCount++;
+	}
+}
 //---------------------------------------------------------------------------
 
 
