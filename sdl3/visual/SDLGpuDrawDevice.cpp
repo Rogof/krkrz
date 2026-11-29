@@ -7,6 +7,7 @@
 #include "GpuDeviceSDL.h"
 #include "GpuCanvasIntf.h"
 #include "WindowIntf.h"
+#include "LayerIntf.h"
 #include "MsgIntf.h"
 #include "DebugIntf.h"
 #include "LogIntf.h"
@@ -204,7 +205,7 @@ void TJS_INTF_METHOD tTVPSDLGpuDrawDevice::NotifyBitmapCompleted( iTVPLayerManag
 	const tTVPRect& cliprect, tTVPLayerType type, tjs_int opacity )
 {
 	inherited::NotifyBitmapCompleted( manager, x, y, bits, bmpinfo, cliprect, type, opacity );
-	if( !TextureInstance ) return;
+	if( !TextureInstance || !IsMainManager( manager ) ) return;   // Canvas' layer texture is the main primary
 
 	// DIB (上下どちら向きもありうる) の cliprect を、x,y の位置へ転送する
 	const int bw = bmpinfo->bmiHeader.biWidth;
@@ -366,6 +367,17 @@ tTJSNC_SDLGpuDrawDevice::tTJSNC_SDLGpuDrawDevice( const tjs_char* name ) : tTJSN
 
 	TJS_BEGIN_NATIVE_METHOD_DECL( recreate ) { return TJS_S_OK; }
 	TJS_END_NATIVE_METHOD_DECL( recreate )
+	TJS_BEGIN_NATIVE_METHOD_DECL( setPrimaryView )
+	{
+		// setPrimaryView(layer, left, top, right, bottom, visible, nearest, order): see tTVPSDLDrawDevice
+		TJS_GET_NATIVE_INSTANCE( _this, tTJSNI_SDLGpuDrawDevice );
+		if( numparams < 8 ) return TJS_E_BADPARAMCOUNT;
+		auto* layer = static_cast<tTJSNI_BaseLayer*>( TJSGetNativeInstance( tTJSNC_Layer::ClassID, param[0] ) );
+		_this->GetDevice()->SetPrimaryView( layer, tTVPRect( *param[1], *param[2], *param[3], *param[4] ),
+			(tjs_int)*param[5] != 0, (tjs_int)*param[6] != 0, (tjs_int)*param[7] );
+		return TJS_S_OK;
+	}
+	TJS_END_NATIVE_METHOD_DECL( setPrimaryView )
 
 #define GPU_DD_RO_PROP( name, expr ) \
 	TJS_BEGIN_NATIVE_PROP_DECL( name ) { \

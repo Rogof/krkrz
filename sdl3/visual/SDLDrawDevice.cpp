@@ -3,6 +3,7 @@
 #include "DrawDevice.h"
 #include "SDLDrawDevice.h"
 #include "LayerIntf.h"
+#include "LayerManager.h"
 #include "MsgImpl.h"
 #include "SysInitIntf.h"
 #include "WindowIntf.h"
@@ -247,6 +248,10 @@ void tTVPSDLDrawDevice::DestroyRenderer()
 		// presenter が保持するテクスチャは renderer 破棄前に手放させる。
 		VideoPresenter = nullptr;
 		DestroyTexture();
+		for (auto &extra : Extras) {   // renderer-owned; recreated at the next bitmap completion
+			if (extra.Texture) SDL_DestroyTexture(extra.Texture);
+			extra.Texture = nullptr;
+		}
 		if (mWallpaperTexture) {
 			SDL_DestroyTexture(mWallpaperTexture);
 			mWallpaperTexture = nullptr;
@@ -276,7 +281,7 @@ void tTVPSDLDrawDevice::CreateTexture()
 			// XBGR8888 / ABGR8888 (LE) は R,G,B,X / R,G,B,A で R/B swap が要る。
 			// mPreferredTextureFormat は renderer の好む format で、SW renderer のときは
 			// framebuffer (PS5 では XBGR8888) に揃うので fast path に乗る代わりに swap が要る。
-			Texture = CreateTexture(mPreferredTextureFormat, SDL_TEXTUREACCESS_STREAMING, w, h);
+			Texture = CreateTexture(MainTextureFormat(), SDL_TEXTUREACCESS_STREAMING, w, h);
 			if( !Texture ) {
 				const char *err = SDL_GetError();
 				TVPLOG_ERROR("tTVPSDLDrawDevice::CreateTexture() failed:{}", err);
@@ -300,7 +305,7 @@ void tTVPSDLDrawDevice::CreateTexture()
 			// 既定 blend mode が BLEND になり alpha=0 の領域が透けて RenderClear した黒が
 			// 出てくる (partial 更新で layer 領域が黒抜けする現象)。BLENDMODE_NONE で固定する。
 			SDL_SetTextureBlendMode(Texture, SDL_BLENDMODE_NONE);
-			mTextureUpdateRect.Configure(w, h, mUseFlipOnShow, mPreferredTextureFormat);
+			mTextureUpdateRect.Configure(w, h, mUseFlipOnShow, MainTextureFormat());
 			// 全画面再描画要求
 			RequestInvalidation(tTVPRect(0, 0, w, h));
 		}
@@ -331,16 +336,144 @@ void TJS_INTF_METHOD tTVPSDLDrawDevice::SetWindowInterface(iTVPWindow * window)
 }
 
 //---------------------------------------------------------------------------
+static void InvalidatePrimary(iTVPLayerManager *manager)
+{
+	tjs_int w, h;
+	if (manager && manager->GetPrimaryLayerSize(w, h))
+		manager->RequestInvalidation(tTVPRect(0, 0, w, h));
+}
+//---------------------------------------------------------------------------
+tTVPSDLDrawDevice::ExtraLayer *tTVPSDLDrawDevice::FindExtra(iTVPLayerManager *manager)
+{
+	for (auto &extra : Extras)
+		if (extra.Manager == manager) return &extra;
+	return nullptr;
+}
+//---------------------------------------------------------------------------
+SDL_PixelFormat tTVPSDLDrawDevice::MainTextureFormat() const
+{
+	if (Extras.empty()) return mPreferredTextureFormat;
+	// premultiplied compositing needs the alpha channel
+	if (mPreferredTextureFormat == SDL_PIXELFORMAT_XRGB8888) return SDL_PIXELFORMAT_ARGB8888;
+	if (mPreferredTextureFormat == SDL_PIXELFORMAT_XBGR8888) return SDL_PIXELFORMAT_ABGR8888;
+	return mPreferredTextureFormat;
+}
+//---------------------------------------------------------------------------
+void tTVPSDLDrawDevice::CreateExtraTexture(ExtraLayer &extra)
+{
+	tjs_int w, h;
+	if (!mRenderer || !extra.Manager->GetPrimaryLayerSize(w, h) || w <= 0 || h <= 0) return;
+	SDL_PixelFormat format = mPreferredTextureFormat == SDL_PIXELFORMAT_XBGR8888 ||
+		mPreferredTextureFormat == SDL_PIXELFORMAT_ABGR8888 ? SDL_PIXELFORMAT_ABGR8888 : SDL_PIXELFORMAT_ARGB8888;
+	extra.Texture = CreateTexture(format, SDL_TEXTUREACCESS_STREAMING, w, h);
+	if (!extra.Texture) {
+		TVPLOG_ERROR("tTVPSDLDrawDevice: extra primary texture {}x{} failed: {}", w, h, SDL_GetError());
+		return;
+	}
+	void *pixels;
+	int pitch;
+	if (SDL_LockTexture(extra.Texture, NULL, &pixels, &pitch)) {
+		SDL_memset(pixels, 0, (size_t)pitch * h);   // transparent until the layer is drawn
+		SDL_UnlockTexture(extra.Texture);
+	}
+	// ltAddAlpha pixels already have alpha applied to RGB
+	SDL_SetTextureBlendMode(extra.Texture, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+	extra.UpdateRect.Configure(w, h, mUseFlipOnShow, format);
+	InvalidatePrimary(extra.Manager);
+}
+//---------------------------------------------------------------------------
+void tTVPSDLDrawDevice::DrawExtras(SDL_Renderer *renderer, bool below)
+{
+	for (auto &extra : Extras) {
+		if (!extra.Texture || !extra.Visible || (extra.Order < 0) != below) continue;
+		SDL_FRect dst{(float)extra.Rect.left, (float)extra.Rect.top,
+			(float)extra.Rect.get_width(), (float)extra.Rect.get_height()};
+		SDL_SetTextureScaleMode(extra.Texture, extra.Nearest ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
+		if (mUseFlipOnShow)   // texture memory is bottom-up, as for the main texture (RenderContent)
+			SDL_RenderTextureRotated(renderer, extra.Texture, NULL, &dst, 0.0, NULL, SDL_FLIP_VERTICAL);
+		else
+			SDL_RenderTexture(renderer, extra.Texture, NULL, &dst);
+	}
+}
+//---------------------------------------------------------------------------
+void tTVPSDLDrawDevice::SetPrimaryView(tTJSNI_BaseLayer *layer, const tTVPRect &rect,
+	bool visible, bool nearest, int order)
+{
+	ExtraLayer *extra = layer ? FindExtra(layer->GetManager()) : nullptr;
+	if (!extra || extra->Manager->GetPrimaryLayer() != layer)
+		TVPThrowExceptionMessage(TJS_W("setPrimaryView requires an extra primary Layer of this draw device"));
+	extra->Rect = rect;
+	extra->Visible = visible;
+	extra->Nearest = nearest;
+	extra->Order = order;
+	if (Window) Window->RequestUpdate();
+}
+//---------------------------------------------------------------------------
+void TJS_INTF_METHOD tTVPSDLDrawDevice::RemoveLayerManager(iTVPLayerManager * manager)
+{
+	if (ExtraLayer *extra = FindExtra(manager)) {
+		if (extra->Texture) SDL_DestroyTexture(extra->Texture);
+		Extras.erase(Extras.begin() + (extra - Extras.data()));
+		inherited::RemoveLayerManager(manager);
+		if (Extras.empty()) {
+			// back to a single opaque primary
+			iTVPLayerManager *main = GetLayerManagerAt(PrimaryLayerManagerIndex);
+			if (main) main->SetDesiredLayerType(ltOpaque);
+			DestroyTexture();
+			if (mRenderer) CreateTexture();
+		}
+		if (Window) Window->RequestUpdate();
+		return;
+	}
+	inherited::RemoveLayerManager(manager);
+	if (!Extras.empty() && GetLayerManagerAt(PrimaryLayerManagerIndex) == Extras.front().Manager) {
+		// the main primary went first: the next manager is the main one now
+		if (Extras.front().Texture) SDL_DestroyTexture(Extras.front().Texture);
+		Extras.erase(Extras.begin());
+		iTVPLayerManager *main = GetLayerManagerAt(PrimaryLayerManagerIndex);
+		main->SetDesiredLayerType(Extras.empty() ? ltOpaque : ltAddAlpha);
+		DestroyTexture();
+		if (mRenderer) CreateTexture();
+	}
+}
+//---------------------------------------------------------------------------
+void TJS_INTF_METHOD tTVPSDLDrawDevice::NotifyLayerImageChange(iTVPLayerManager * manager)
+{
+	if (FindExtra(manager)) {
+		if (Window) Window->RequestUpdate();
+		return;
+	}
+	inherited::NotifyLayerImageChange(manager);
+}
+//---------------------------------------------------------------------------
+void TJS_INTF_METHOD tTVPSDLDrawDevice::RequestInvalidation(const tTVPRect &rect)
+{
+	inherited::RequestInvalidation(rect);
+	for (auto &extra : Extras) InvalidatePrimary(extra.Manager);
+}
+//---------------------------------------------------------------------------
 void TJS_INTF_METHOD tTVPSDLDrawDevice::AddLayerManager(iTVPLayerManager * manager)
 {
-	if(inherited::Managers.size() > 0)
-	{
-		// "SDL" デバイスでは２つ以上のLayer Managerを登録できない
-		TVPThrowExceptionMessage(TVPBasicDrawDeviceDoesNotSupporteLayerManagerMoreThanOne);
-	}
+	const bool extra = inherited::Managers.size() > 0;
 	inherited::AddLayerManager(manager);
-
-	manager->SetDesiredLayerType(ltOpaque); // ltOpaque な出力を受け取りたい
+	if (!extra) {
+		manager->SetDesiredLayerType(ltOpaque); // ltOpaque な出力を受け取りたい
+		return;
+	}
+	// another primary layer (Direct2D draw device emulation): its own texture, premultiplied
+	Extras.emplace_back();
+	Extras.back().Manager = manager;
+	manager->SetDesiredLayerType(ltAddAlpha);
+	InvalidatePrimary(manager);
+	if (Extras.size() == 1) {
+		// the main primary is now repainted premultiplied (the layers below show through, additive pixels stay
+		// visible) into a texture with an alpha channel
+		iTVPLayerManager *main = GetLayerManagerAt(PrimaryLayerManagerIndex);
+		main->SetDesiredLayerType(ltAddAlpha);
+		DestroyTexture();
+		if (mRenderer) CreateTexture();
+		InvalidatePrimary(main);
+	}
 }
 //---------------------------------------------------------------------------
 void TJS_INTF_METHOD tTVPSDLDrawDevice::SetTargetWindow(HWND wnd, bool is_main)
@@ -359,6 +492,12 @@ void TJS_INTF_METHOD tTVPSDLDrawDevice::NotifyLayerResize(iTVPLayerManager * man
 {
 	inherited::NotifyLayerResize(manager);
 	if (!mRenderer) return;
+	if (ExtraLayer *extra = FindExtra(manager)) {
+		if (extra->Texture) SDL_DestroyTexture(extra->Texture);
+		extra->Texture = nullptr;
+		CreateExtraTexture(*extra);
+		return;
+	}
 	tjs_int w, h;
 	GetSrcSize( w, h );
 	if (!Texture || (Texture->w != w || Texture->h != h)) {
@@ -387,7 +526,10 @@ void TJS_INTF_METHOD tTVPSDLDrawDevice::Show()
 		SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
 		{
 			KRKRZ_RENDER_STATS_SCOPE(TVPRenderStatsAddShowTex);
+			DrawExtras(renderer, true);
+			SDL_SetTextureBlendMode(Texture, Extras.empty() ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND_PREMULTIPLIED);
 			RenderContent(renderer, dstRect);
+			DrawExtras(renderer, false);
 		}
 		// 再生矩形が指定された動画はゲーム画面の上へ重ねる (画面を覆う動画は ShowVideo 側)
 		RenderPartialVideo();
@@ -429,6 +571,11 @@ void tTVPSDLDrawDevice::RenderContent(SDL_Renderer *renderer, const SDL_FRect &d
 //---------------------------------------------------------------------------
 void TJS_INTF_METHOD tTVPSDLDrawDevice::StartBitmapCompletion(iTVPLayerManager * manager)
 {
+	if (ExtraLayer *extra = FindExtra(manager)) {
+		if (!extra->Texture) CreateExtraTexture(*extra);   // attached before the renderer, or renderer recreated
+		extra->UpdateRect.Clear();
+		return;
+	}
 	mTextureUpdateRect.Clear();
 }
 //---------------------------------------------------------------------------
@@ -436,7 +583,10 @@ void TJS_INTF_METHOD tTVPSDLDrawDevice::NotifyBitmapCompleted(iTVPLayerManager *
 	tjs_int x, tjs_int y, const void * bits, const BITMAPINFO * bmpinfo,
 	const tTVPRect &cliprect, tTVPLayerType type, tjs_int opacity)
 {
-	if (!Texture) return;
+	ExtraLayer *extra = FindExtra(manager);
+	SDL_Texture *texture = extra ? extra->Texture : Texture;
+	SDLTextureUpdateRect &updateRect = extra ? extra->UpdateRect : mTextureUpdateRect;
+	if (!texture) return;
 
 	int _width  = bmpinfo->bmiHeader.biWidth;
 	int _height = bmpinfo->bmiHeader.biHeight;
@@ -449,7 +599,11 @@ void TJS_INTF_METHOD tTVPSDLDrawDevice::NotifyBitmapCompleted(iTVPLayerManager *
 	// する。
 	// opacity と type は無視するしかないので無視する
 	tjs_int w, h;
-	GetSrcSize( w, h );
+	if (extra) {
+		if (!manager->GetPrimaryLayerSize(w, h)) return;
+	} else {
+		GetSrcSize( w, h );
+	}
 
 	if (!(x < 0 || y < 0 ||
 			x + src_w > w ||
@@ -478,12 +632,16 @@ void TJS_INTF_METHOD tTVPSDLDrawDevice::NotifyBitmapCompleted(iTVPLayerManager *
 			src_p += _pitch * (_height - 1);
 		}
 
-		mTextureUpdateRect.Update(Texture, x, y, src_w, src_h, src_p, src_pitch, src_x, src_y);
+		updateRect.Update(texture, x, y, src_w, src_h, src_p, src_pitch, src_x, src_y);
 	}
 }
 //---------------------------------------------------------------------------
 void TJS_INTF_METHOD tTVPSDLDrawDevice::EndBitmapCompletion(iTVPLayerManager * manager)
 {
+	if (ExtraLayer *extra = FindExtra(manager)) {
+		if (extra->Texture) extra->UpdateRect.RenderToTexture(extra->Texture);
+		return;
+	}
 	if (Texture) {
 		mTextureUpdateRect.RenderToTexture(Texture);
 	}
@@ -679,6 +837,18 @@ TJS_BEGIN_NATIVE_CONSTRUCTOR_DECL(/*var.name*/_this, /*var.type*/tTJSNI_SDLDrawD
 	return TJS_S_OK;
 }
 TJS_END_NATIVE_CONSTRUCTOR_DECL(/*TJS class name*/SDLDrawDevice)
+//----------------------------------------------------------------------
+TJS_BEGIN_NATIVE_METHOD_DECL(setPrimaryView)
+{
+	// setPrimaryView(layer, left, top, right, bottom, visible, nearest, order)
+	TJS_GET_NATIVE_INSTANCE(_this, tTJSNI_SDLDrawDevice);
+	if (numparams < 8) return TJS_E_BADPARAMCOUNT;
+	auto *layer = static_cast<tTJSNI_BaseLayer *>(TJSGetNativeInstance(tTJSNC_Layer::ClassID, param[0]));
+	_this->GetDevice()->SetPrimaryView(layer, tTVPRect(*param[1], *param[2], *param[3], *param[4]),
+		(tjs_int)*param[5] != 0, (tjs_int)*param[6] != 0, (tjs_int)*param[7]);
+	return TJS_S_OK;
+}
+TJS_END_NATIVE_METHOD_DECL(setPrimaryView)
 //----------------------------------------------------------------------
 
 //----------------------------------------------------------------------

@@ -4,6 +4,7 @@
 #include "DrawDevice.h"
 #include "WindowImpl.h"
 #include <SDL3/SDL.h>
+#include <vector>
 #include "SDLTextureUpdateRect.h"
 #include "WindowForm.h"
 #include "SDLVideoPresenter.h"        // iTVPSDLVideoPresenter / iTVPSDLVideoPresenterHost
@@ -79,6 +80,12 @@ public:
 
 //---- LayerManager の管理関連
 	virtual void TJS_INTF_METHOD AddLayerManager(iTVPLayerManager * manager);
+	void TJS_INTF_METHOD RemoveLayerManager(iTVPLayerManager * manager) override;
+	void TJS_INTF_METHOD NotifyLayerImageChange(iTVPLayerManager * manager) override;
+	void TJS_INTF_METHOD RequestInvalidation(const tTVPRect &rect) override;
+	//! Placement of an extra primary layer (Direct2D draw device emulation): rect in window client coordinates,
+	//! order < 0 draws it below the main primary layer
+	void SetPrimaryView(class tTJSNI_BaseLayer *layer, const tTVPRect &rect, bool visible, bool nearest, int order);
 
 //---- 描画位置・サイズ関連
 	virtual void TJS_INTF_METHOD SetTargetWindow(HWND wnd, bool is_main);
@@ -149,6 +156,23 @@ protected:
 	tjs_uint32 mWallpaperGen;
 	int mWallpaperW, mWallpaperH;
 	void DrawViewportBackground(SDL_Renderer *renderer, int sw, int sh);
+
+	// Extra primary layers (more than one layer manager). The main primary is then composited premultiplied
+	// (ltAddAlpha, like Direct2D) over the ones below it, and the ones above are drawn over it.
+	struct ExtraLayer {
+		iTVPLayerManager *Manager = nullptr;
+		SDL_Texture *Texture = nullptr;
+		SDLTextureUpdateRect UpdateRect;
+		tTVPRect Rect{0, 0, 0, 0};
+		bool Visible = false, Nearest = false;
+		int Order = 0;
+	};
+	std::vector<ExtraLayer> Extras;
+	ExtraLayer *FindExtra(iTVPLayerManager *manager);
+	bool IsMainManager(iTVPLayerManager *manager) { return GetLayerManagerAt(PrimaryLayerManagerIndex) == manager; }
+	SDL_PixelFormat MainTextureFormat() const;
+	void CreateExtraTexture(ExtraLayer &extra);
+	void DrawExtras(SDL_Renderer *renderer, bool below);
 
 	SDL_Texture *CreateTexture(SDL_PixelFormat format, SDL_TextureAccess access, int w, int h);
 	void Render(std::function<void(SDL_Renderer *renserer)> func);
