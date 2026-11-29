@@ -5959,9 +5959,16 @@ tTVPBaseBitmap * tTJSNI_BaseLayer::GetDrawTargetBitmap(const tTVPRect &rect,
 //---------------------------------------------------------------------------
 tTVPLayerType tTJSNI_BaseLayer::GetTargetLayerType()
 {
-	if(DisplayType == ltBinder) // return parent's display layer type when DisplayType == ltBinder
-		return Parent ? Parent->DisplayType : ltOpaque;
-	return DisplayType;
+	// a binder draws into its nearest non-binder ancestor: use that layer's type (nested binders, e.g.
+	// HUD labels under two binders, otherwise got "ltBinder" here and were blended as if onto an opaque target)
+	const tTJSNI_BaseLayer *l = this;
+	while(l && l->DisplayType == ltBinder) l = l->Parent;
+	tTVPLayerType t = l ? l->DisplayType : ltOpaque;
+	// A draw device that composites this tree premultiplied (several primary layers, Direct2D emulation) asks the
+	// manager for ltAddAlpha. Opaque layers must then keep their children's coverage: blending onto an opaque target
+	// drops alpha, and those pixels would turn additive over the layers below.
+	if(t == ltOpaque && Manager && Manager->GetTargetLayerType() == ltAddAlpha) t = ltAddAlpha;
+	return t;
 }
 //---------------------------------------------------------------------------
 void tTJSNI_BaseLayer::DrawCompleted(const tTVPRect &destrect,
@@ -6043,7 +6050,7 @@ void tTJSNI_BaseLayer::DrawCompleted(const tTVPRect &destrect,
 				sr.right = sr.left + r.get_width();
 				sr.bottom = sr.top + r.get_height();
 
-				BltImage(UpdateBitmapForChild, DisplayType,
+				BltImage(UpdateBitmapForChild, type == ltOpaque ? DisplayType : GetTargetLayerType(),
 					r.left - UpdateOfsX,
 					r.top - UpdateOfsY,
 					bmp, sr, type, opacity);
@@ -6054,7 +6061,9 @@ void tTJSNI_BaseLayer::DrawCompleted(const tTVPRect &destrect,
 		}
 		else
 		{
-			BltImage(UpdateBitmapForChild, DisplayType,
+			// blended children use GetTargetLayerType (keeps coverage in the multi-primary case, see there);
+			// opaque children stay plain copies, which keep their own alpha
+			BltImage(UpdateBitmapForChild, type == ltOpaque ? DisplayType : GetTargetLayerType(),
 				destrect.left - UpdateOfsX,
 				destrect.top - UpdateOfsY,
 				bmp, cliprect, type, opacity);
