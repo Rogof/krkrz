@@ -472,7 +472,7 @@ TVPGL_NEON_Init()
         TVPConstAlphaBlend_a   = TVPConstAlphaBlend_a_neon_c;
 
         TVPConstAlphaBlend_SD   = TVPConstAlphaBlend_SD_neon_c;
-        TVPConstAlphaBlend_SD_a = TVPConstAlphaBlend_SD_neon_c;
+        // TVPConstAlphaBlend_SD_a: the C version. The SD functor clears alpha; _a must blend all four channels
 
         TVPCopyColor       = TVPCopyColor_neon_c;
         TVPCopyMask        = TVPCopyMask_neon_c;

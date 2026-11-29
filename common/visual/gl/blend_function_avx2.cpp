@@ -291,7 +291,7 @@ void TVPGL_AVX2_Init() {
 		TVPConstAlphaBlend_a = TVPConstAlphaBlend_a_avx2_c;
 
 		TVPConstAlphaBlend_SD =  TVPConstAlphaBlend_SD_avx2_c;
-		TVPConstAlphaBlend_SD_a = TVPConstAlphaBlend_SD_avx2_c;
+		// TVPConstAlphaBlend_SD_a: the C version. The SD functor clears alpha; _a must blend all four channels
 
 		TVPCopyColor = TVPCopyColor_avx2_c;
 		TVPCopyMask = TVPCopyMask_avx2_c;

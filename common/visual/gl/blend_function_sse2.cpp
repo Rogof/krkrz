@@ -1384,7 +1384,7 @@ void TVPGL_SSE2_Init() {
 		TVPConstAlphaBlend_a = TVPConstAlphaBlend_a_sse2_c;
 
 		TVPConstAlphaBlend_SD =  TVPConstAlphaBlend_SD_sse2_c;
-		TVPConstAlphaBlend_SD_a = TVPConstAlphaBlend_SD_sse2_c;
+		// TVPConstAlphaBlend_SD_a: the C version. The SD functor clears alpha; _a must blend all four channels
 		// TVPConstAlphaBlend_SD_d
 
 		TVPCopyColor = TVPCopyColor_sse2_c;

@@ -6389,8 +6389,10 @@ void tTJSNI_BaseLayer::StartTransition(const ttstr &name, bool withchildren,
 		sop = new tTVPSimpleOptionProvider(options);
 
 		// notify starting of the transition to the provider
+		// an opaque layer under a premultiplied device keeps coverage (GetTargetLayerType): the transition must blend
+		// alpha too, or its frames come out with alpha 0 and add onto the primary layers below
 		tjs_error er = pro->StartTransition(sop, &TVPSimpleImageProvider,
-			DisplayType,
+			DisplayType == ltOpaque ? GetTargetLayerType() : DisplayType,
 			withchildren ? GetWidth()  : MainImage->GetWidth(),
 			withchildren ? GetHeight() : MainImage->GetHeight(),
 			transsource?
