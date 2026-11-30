@@ -24,6 +24,7 @@
 #include "TickCount.h"
 #include "CharacterSet.h"
 #include "WindowForm.h"
+#include "WindowImpl.h"
 #include "SysInitImpl.h"
 #include "MsgImpl.h"
 #include "FontSystem.h"
@@ -358,6 +359,8 @@ tTVPApplication::Dispatch()
 		// 吉里吉里イベント配信実行
 		if(!TVPSystemUninitCalled) {
 			DeliverEvents();
+			// WINVER の SystemControl と同じく各ウィンドウの定期処理 (TickBeat) を呼ぶ
+			for( tjs_int i = 0; i < TVPGetWindowCount(); i++ ) TVPGetWindowListAt(i)->TickBeat();
 		}
 
 	} catch( const EAbort & ) {

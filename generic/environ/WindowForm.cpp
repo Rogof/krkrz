@@ -304,6 +304,13 @@ void TTVPWindowForm::InvalidateClose()
 
 // 定期的に呼び出されるので、定期処理があれば実行する
 void TTVPWindowForm::TickBeat() {
+	// WINVER と同じく約 1 秒ごとにマウス直下のレイヤを再判定する。ポインタを動かさないまま
+	// 下に現れたレイヤ (選択肢ボタン等) にも onMouseEnter / ホバー表示が届く
+	tjs_uint32 tick = TVPGetRoughTickCount32();
+	if( tick - LastRecheckInputStateSent > 1000 ) {
+		LastRecheckInputStateSent = tick;
+		if( TJSNativeInstance ) TJSNativeInstance->RecheckInputState();
+	}
 }
 
 // キー入力

@@ -160,6 +160,7 @@ public:
 
 	// 定期的に呼び出されるので、定期処理があれば実行する
 	void TickBeat();
+	tjs_uint32 LastRecheckInputStateSent = 0;
 
 	// アクティブ/デアクティブ化された時に、Windowがアクティブかどうかチェックされる
 	bool GetWindowActive() { return true; }
