@@ -201,7 +201,16 @@ int EntryForToken(const ttstr & nameOrPath)
 		// (fonts.json の宣言 family と実 family の表記差を吸収する)
 		SyncDeclaredFontsToRegistry();
 		auto & reg = TVPGetGlyphwareRegistry();
-		for (int i = 0; i < static_cast<int>(reg.size()); i++) reg.resolve(i);
+		// OS フォントは一覧側の名前 (family / フル名 / PostScript 名) で既に引けるので開かない。
+		// 全部開くと数百 MB を読み (TTC は face ごとに丸読み)、初回は数十秒〜分単位で止まっていた
+		for (int i = 0; i < static_cast<int>(reg.size()); i++) {
+			if (TVPFontSystem) {
+				tjs_string key;
+				TVPUtf8ToUtf16(key, reg.entry(i).key);
+				if (TVPFontSystem->IsSystemFontStorage(key)) continue;
+			}
+			reg.resolve(i);
+		}
 		std::vector<int> ids = reg.findByName(token);
 		if (!ids.empty()) return ids[0];
 		return -1;

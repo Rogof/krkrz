@@ -160,7 +160,7 @@ void EnumerateSystemFonts(tFontEntries &out)
 	}
 	FcConfig *cfg = init();
 	FcPattern *pat = patCreate();
-	FcObjectSet *os = osBuild("family", "style", "file", "scalable", (char *)0);
+	FcObjectSet *os = osBuild("family", "style", "file", "scalable", "fullname", "postscriptname", (char *)0);
 	FcFontSet *fs = (cfg && pat && os) ? list(cfg, pat, os) : nullptr;
 	// family 名には Regular の書体のファイルを優先して当てる (先に入った名前が勝つ)。
 	// FreeType 側は "family style" で登録し、 family 名だけの別名は Regular の書体に
@@ -182,12 +182,16 @@ void EnumerateSystemFonts(tFontEntries &out)
 				if(getStr(p, "style", n, &st) != FcResultMatch || !st) break;
 				if(std::string(reinterpret_cast<const char *>(st)) == "Regular") { is_regular = true; break; }
 			}
-			for(int n = 0; ; n++) {
-				FcChar8 *fam = nullptr;
-				if(getStr(p, "family", n, &fam) != FcResultMatch || !fam) break;
-				tjs_string name;
-				TVPUtf8ToUtf16(name, std::string(reinterpret_cast<const char *>(fam)));
-				(is_regular ? regular : others).emplace_back(name, path);
+			// family 名に加えてフル名 / PostScript 名も登録する。名前で引ける範囲が SFNT
+			// 実名の照合と同じになり、未知の名前の照合で OS フォントを開かずに済む
+			for(const char *prop : { "family", "fullname", "postscriptname" }) {
+				for(int n = 0; ; n++) {
+					FcChar8 *fam = nullptr;
+					if(getStr(p, prop, n, &fam) != FcResultMatch || !fam) break;
+					tjs_string name;
+					TVPUtf8ToUtf16(name, std::string(reinterpret_cast<const char *>(fam)));
+					(is_regular ? regular : others).emplace_back(name, path);
+				}
 			}
 		}
 		fsDestroy(fs);
@@ -222,9 +226,11 @@ void TVPRegisterSystemFontsLazily( FontSystem& fs )
 	}
 	tjs_int added = 0;
 	for(const auto &e : entries) {
-		tjs_string storage;
-		if(fs.GetLazyFontStorage(e.first, storage)) continue;	// 同梱 / fonts.json を優先
-		fs.RegisterLazyFont(e.first, TVPNormalizeStorageName(ttstr(e.second.c_str())).AsStdString());
+		tjs_string storage = TVPNormalizeStorageName(ttstr(e.second.c_str())).AsStdString();
+		fs.MarkSystemFontStorage(storage);
+		tjs_string known;
+		if(fs.GetLazyFontStorage(e.first, known)) continue;	// 同梱 / fonts.json を優先
+		fs.RegisterLazyFont(e.first, storage);
 		added++;
 	}
 	if(added)

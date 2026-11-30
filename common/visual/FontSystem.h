@@ -7,6 +7,7 @@
 #include "tjsHashSearch.h"
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 class tTVPWStringHash {
@@ -101,6 +102,13 @@ public:
 	void RecordLoadedFontStorage( const tjs_string& name, const tjs_string& storage ) {
 		LazyFontStorageAll[ name ] = storage;
 	}
+	// OS フォント一覧 (fontconfig 等) から遅延登録したストレージ。名前は一覧側が
+	// 全部くれるので、未知の名前の SFNT 実名照合ではこれらを開かない
+	void MarkSystemFontStorage( const tjs_string& storage ) { SystemFontStorages.insert( storage ); }
+	bool IsSystemFontStorage( const tjs_string& storage ) const { return SystemFontStorages.count( storage ) != 0; }
+private:
+	std::unordered_set<tjs_string> SystemFontStorages;
+public:
 
 	const tjs_char* GetDefaultFontName() const;
 	void SetDefaultFontName( const tjs_char* name );
