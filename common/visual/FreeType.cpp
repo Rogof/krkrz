@@ -324,11 +324,18 @@ static void TVPLoadFont( FT_Open_Args& arg, std::vector<FontInfo*>& fonts, std::
 
 			tjs_string style;
 			TVPEncodeUTF8ToUTF16( style, info->stylename );
+			// ローカライズされたファミリ名 (日本語 0x0411 等) も登録する (その名前でフォントを
+			// 引くタイトルがある)。 -fontnames=english のときは英語名だけを登録する。 日本語以外の
+			// ロケールの GDI と同じで、 そこではローカライズ名では見つからず既定フェイスで描かれる
+			tTJSVariant fontnames;
+			bool englishOnly = TVPGetCommandLine( TJS_W("-fontnames"), &fontnames ) &&
+				ttstr(fontnames) == TJS_W("english");
 			FT_UInt name_count = FT_Get_Sfnt_Name_Count( face );
 			for( FT_UInt i = 0; i < name_count; i++ ) {
 				FT_SfntName record;
 				if( FT_Get_Sfnt_Name( face, i, &record ) != 0 ||
 					record.platform_id != TT_PLATFORM_MICROSOFT ||
+					(englishOnly && (record.language_id & 0x3FF) != 0x09) ||  // LANG_ENGLISH (サブ言語は問わない)
 					(record.name_id != TT_NAME_ID_FONT_FAMILY && record.name_id != TT_NAME_ID_PREFERRED_FAMILY) ||
 					!record.string || !record.string_len || record.string_len % 2 ) continue;
 
