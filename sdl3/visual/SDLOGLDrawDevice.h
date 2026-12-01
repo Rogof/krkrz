@@ -12,7 +12,6 @@
 #include <functional>
 #include <mutex>
 #include <memory>
-#include <vector>
 
 #ifdef KRKRZ_HAS_ELEMENTS
 #include "OGLDialogRenderer.h"
@@ -54,22 +53,11 @@ class tTVPSDLOGLDrawDevice : public tTVPDrawDevice
 
 	// primaryLayer 描画用テクスチャ (OGL 経由、内部 Native instance だが TJS 公開しない)
 	tTJSNativeClass *TextureClass;
-	struct PrimaryView {
-		tTVPRect Rect{0, 0, 0, 0};
-		bool Visible = false;
-		bool Nearest = false;
-		int Order = 0;
-	};
-	struct LayerSlot {
-		iTVPLayerManager *Manager = nullptr;
-		tTJSVariant TextureObject;
-		class tTJSNI_Texture *TextureInstance = nullptr;
-		SDLOGLTextureUpdateRect UpdateRect;
-		GLfloat Position[8] = {-1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, -1.0f};
-		PrimaryView View;
-	};
-	std::vector<LayerSlot> LayerSlots;
+	tTJSVariant TextureObject;
+	class tTJSNI_Texture *TextureInstance;
+	SDLOGLTextureUpdateRect mTextureUpdateRect;
 
+	GLfloat _position[8];
 	//! GL の実フレームバッファサイズ (glViewport / 読み戻しの基準)。
 	//! 常にフルスクリーンの環境 (PS5 等) ではウィンドウの inner サイズ
 	//! (論理サーフェス) と一致しないので、 DestRect との換算が要る。
@@ -82,11 +70,8 @@ class tTVPSDLOGLDrawDevice : public tTVPDrawDevice
 
 	~tTVPSDLOGLDrawDevice();
 
-	LayerSlot *FindLayerSlot(iTVPLayerManager *manager);
-	void CreateTexture(LayerSlot &slot);
-	void DestroyTexture(LayerSlot &slot);
-	void SetPosition(GLfloat *position, const tTVPRect &rect, int w, int h) const;
-	void DrawExtraLayers(bool below);
+	void CreateTexture();
+	void DestroyTexture();
 
 	void InitPosition();
 
@@ -95,6 +80,7 @@ class tTVPSDLOGLDrawDevice : public tTVPDrawDevice
 
 public:
 	const tTJSVariant & GetWindowObject() const { return WindowObject; }
+	const tTJSVariant & GetTextureObject() const { return TextureObject; }
 
 public:
 	tTVPSDLOGLDrawDevice(iTJSDispatch2 *tjs_obj);
@@ -107,16 +93,11 @@ public:
 
 	//---- LayerManager の管理関連
 	virtual void TJS_INTF_METHOD AddLayerManager(iTVPLayerManager * manager);
-	void TJS_INTF_METHOD RemoveLayerManager(iTVPLayerManager * manager) override;
-	void SetPrimaryView(tTJSNI_BaseLayer *layer, const tTVPRect &rect,
-		bool visible, bool nearest, int order);
 
 	//---- 描画位置・サイズ関連
 	virtual void TJS_INTF_METHOD SetTargetWindow(HWND wnd, bool is_main);
 	virtual void TJS_INTF_METHOD SetDestRectangle(const tTVPRect & rect);
 	virtual void TJS_INTF_METHOD NotifyLayerResize(iTVPLayerManager * manager);
-	void TJS_INTF_METHOD NotifyLayerImageChange(iTVPLayerManager * manager) override;
-	void TJS_INTF_METHOD RequestInvalidation(const tTVPRect &rect) override;
 
 	//---- 表示処理
 	virtual void TJS_INTF_METHOD Show();
