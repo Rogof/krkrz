@@ -385,12 +385,14 @@ void tTJSNI_VideoOverlay::Play() {
 		// pull 経路 (presenter) を先に確保してから再生開始 (decode コールバックが即来ても
 		// 最初のフレームから presenter へ渡せるように)。
 		TryRegisterPresenter();
+		// win32 と同じく Play を同期で通知する (フレームコールバックが来ない実装でも
+		// CheckUpdate の終了検知が効く)。KAG の [playvideo][wv] は同じ処理の中で
+		// movie.canWaitStop (onStatusChanged で受けた "play") を見るので、非同期だと
+		// wv が即座に戻って再生が止められる。mPlayer->Play() より前に行うのは、その中で
+		// 届くフレームコールバックの SetStatusAsync(Play) が先に状態を変えてしまうため。
+		SetStatus( tTVPVideoOverlayStatus::Play );
 		mPlayer->Play();
 		Window->AddVideoOverlay(this);
-		// フレームコールバックが来ない実装 (wasm mixer = DOM 表示) でも
-		// Status を Play にして CheckUpdate の終了検知を有効化する。
-		// SetStatusAsync は変化時のみ発火するので通常実装では実害なし
-		SetStatusAsync( tTVPVideoOverlayStatus::Play );
 	}
 }
 //---------------------------------------------------------------------------
