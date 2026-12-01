@@ -176,12 +176,12 @@ void EnumerateSystemFonts(tFontEntries &out)
 			if(getStr(p, "file", 0, &file) != FcResultMatch || !file) continue;
 			tjs_string path;
 			TVPUtf8ToUtf16(path, std::string(reinterpret_cast<const char *>(file)));
-			bool is_regular = false;
-			for(int n = 0; ; n++) {
-				FcChar8 *st = nullptr;
-				if(getStr(p, "style", n, &st) != FcResultMatch || !st) break;
-				if(std::string(reinterpret_cast<const char *>(st)) == "Regular") { is_regular = true; break; }
-			}
+			// 先頭の style だけを見る。 Noto Sans CJK の Light / Black 等は旧来の subfamily が
+			// "Regular" なので style が "Black,Regular" のように並び、 2 番目まで見ると
+			// family 名 ("Noto Sans CJK JP") が Black の書体に当たっていた
+			FcChar8 *st = nullptr;
+			bool is_regular = getStr(p, "style", 0, &st) == FcResultMatch && st &&
+				std::string(reinterpret_cast<const char *>(st)) == "Regular";
 			// family 名に加えてフル名 / PostScript 名も登録する。名前で引ける範囲が SFNT
 			// 実名の照合と同じになり、未知の名前の照合で OS フォントを開かずに済む
 			for(const char *prop : { "family", "fullname", "postscriptname" }) {
