@@ -1346,13 +1346,10 @@ target_link_libraries( ${EXENAME} PRIVATE
 	$<$<AND:$<PLATFORM_ID:Windows>,$<BOOL:${KRKRZ_DESKTOP}>>:shell32>   # TVPExecuteProgram: ShellExecuteW (App Paths 解決)。 デスクトップのみ
 )
 
+# 外部ディレクトリのソースを実行ファイルに組み込む。 engine.cmake が ${EXENAME} に
+# ソース・定義・ライブラリを追加する (中身は外枠側で管理する)。
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND KRKRZ_LE_ENGINE_EXTRA)
-	find_package(OpenSSL REQUIRED COMPONENTS Crypto)
-	find_package(ICU REQUIRED COMPONENTS uc)
-	target_sources(${EXENAME} PRIVATE "${KRKRZ_LE_ENGINE_EXTRA}/Hxv4.cpp")
-	target_include_directories(${EXENAME} PRIVATE "${KRKRZ_LE_ENGINE_EXTRA}")
-	target_compile_definitions(${EXENAME} PRIVATE KRKRZ_LE_HXV4)
-	target_link_libraries(${EXENAME} PRIVATE OpenSSL::Crypto ICU::uc)
+	include("${KRKRZ_LE_ENGINE_EXTRA}/engine.cmake")
 endif()
 
 # 外枠 (iOS など) がターゲット定義ディレクトリ内で処理したいこと
