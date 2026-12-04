@@ -453,32 +453,40 @@ void *TVPPooledAllocator::allocate(size_t size, TVPAllocTag tag) {
 		size_t need = (size + ALIGN - 1) & ~(ALIGN - 1);
 		if (need < MIN_BLOCK - BLOCK_HEADER_SIZE) need = MIN_BLOCK - BLOCK_HEADER_SIZE;
 
-		std::lock_guard<std::mutex> lk(mu_);
-		int fl, sl;
-		Block *b = pool_corrupted_ ? nullptr : findSuitable(need, fl, sl);
-		if (b && (!validateBlock(b, true) || sf_size(b->size_and_flags) < need)) {
-			// freelist が指すブロックのヘッダが壊れている (or bucket 不変条件の
-			// 破れ)。ここで removeFree に進むと nextPhys 経由で野良アドレスに
-			// 書いて即死するため、縮退して fallback へ流す。
-			markCorrupted("allocate", b);
-			b = nullptr;
-		}
-		if (b) {
-			removeFree(b);
-			splitIfPossible(b, need);
-			// 確定サイズで stats を記録 (free 時も同じ rounded size を引くので
-			// current_used / total_alloc / total_freed が balance する)
-			size_t actual_payload = sf_size(b->size_and_flags);
-			// tag を block header に格納 (free 時に retrieve して per-tag stats へ)
-			sf_setTag(b->size_and_flags, tag);
-			pool_used_.fetch_add(actual_payload, std::memory_order_relaxed);
-			stats_.recordAlloc(actual_payload, tag);
-			void *payload = payloadFromBlock(b);
+		// 圧迫コールバック (キャッシュ解放) は free() で mu_ を取り直すので、
+		// mu_ を離してから呼ぶ。保持したまま呼ぶと同じスレッドでデッドロックする
+		void *payload = nullptr;
+		size_t used = 0;
+		{
+			std::lock_guard<std::mutex> lk(mu_);
+			int fl, sl;
+			Block *b = pool_corrupted_ ? nullptr : findSuitable(need, fl, sl);
+			if (b && (!validateBlock(b, true) || sf_size(b->size_and_flags) < need)) {
+				// freelist が指すブロックのヘッダが壊れている (or bucket 不変条件の
+				// 破れ)。ここで removeFree に進むと nextPhys 経由で野良アドレスに
+				// 書いて即死するため、縮退して fallback へ流す。
+				markCorrupted("allocate", b);
+				b = nullptr;
+			}
+			if (b) {
+				removeFree(b);
+				splitIfPossible(b, need);
+				// 確定サイズで stats を記録 (free 時も同じ rounded size を引くので
+				// current_used / total_alloc / total_freed が balance する)
+				size_t actual_payload = sf_size(b->size_and_flags);
+				// tag を block header に格納 (free 時に retrieve して per-tag stats へ)
+				sf_setTag(b->size_and_flags, tag);
+				pool_used_.fetch_add(actual_payload, std::memory_order_relaxed);
+				stats_.recordAlloc(actual_payload, tag);
+				payload = payloadFromBlock(b);
+				used = pool_used_.load(std::memory_order_relaxed);
 #if TVP_POOL_VERBOSE_LOG
-			RecordVerbose({ VerboseKind::PoolAlloc, tag, name_, payload, actual_payload, size,
-			                pool_used_.load(std::memory_order_relaxed) });
+				RecordVerbose({ VerboseKind::PoolAlloc, tag, name_, payload, actual_payload, size, used });
 #endif
-			firePressureIfNeeded(pool_used_.load(std::memory_order_relaxed));
+			}
+		}
+		if (payload) {
+			firePressureIfNeeded(used);
 			return payload;
 		}
 		// pool 枯渇 → fallback
