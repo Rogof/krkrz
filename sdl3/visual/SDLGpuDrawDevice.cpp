@@ -303,6 +303,9 @@ void TJS_INTF_METHOD tTVPSDLGpuDrawDevice::Show()
 			CanvasInstance->EndDrawing();
 		}
 	}
+	// Canvas を使わない場合も、レイヤー画像 (texture プロパティ) への転送などで記録した
+	// コマンドをフレームごとに流す。流さないと転送バッファが解放されず GPU メモリを食い続ける
+	if( TVPGpu::Device::GetIfCreated() ) TVPGpu::Device::Get()->Submit();
 	inherited::Show();
 }
 
