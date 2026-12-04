@@ -102,6 +102,17 @@ static const iTVPStaticPlugin* TVPFindStaticPlugin(const ttstr& name)
 //---------------------------------------------------------------------------
 // export table
 //---------------------------------------------------------------------------
+// Windows のモジュール名は大文字小文字を区別しないので、ロード済み判定も同様に
+// 比較する ("Foo.dll" と "foo.dll" を同じプラグインとして扱い、二重 link しない)
+static bool TVPSamePluginName(const ttstr &a, const ttstr &b)
+{
+	if(a.GetLen() != b.GetLen()) return false;
+	ttstr la(a), lb(b);
+	la.ToLowerCase();
+	lb.ToLowerCase();
+	return la == lb;
+}
+//---------------------------------------------------------------------------
 static tTJSHashTable<ttstr, void *> TVPExportFuncs;
 static bool TVPExportFuncsInit = false;
 void TVPAddExportFunction(const char *name, void *ptr)
@@ -510,7 +521,7 @@ void TVPLoadPlugin(const ttstr & name)
 	for(i = TVPPluginVector.Vector.begin();
 		i != TVPPluginVector.Vector.end(); i++)
 	{
-		if((*i)->Name == key) return;
+		if(TVPSamePluginName((*i)->Name, key)) return;
 	}
 
 	tTVPPlugin * p;
@@ -546,7 +557,7 @@ bool TVPUnloadPlugin(const ttstr & name)
 	for(i = TVPPluginVector.Vector.begin();
 		i != TVPPluginVector.Vector.end(); i++)
 	{
-		if((*i)->Name == key)
+		if(TVPSamePluginName((*i)->Name, key))
 		{
 			if(!(*i)->Uninit()) return false;
 			delete *i;
@@ -575,7 +586,7 @@ bool TVPCanLoadPlugin(const ttstr & name)
 	for(tTVPPluginVectorType::iterator i = TVPPluginVector.Vector.begin();
 		i != TVPPluginVector.Vector.end(); i++)
 	{
-		if((*i)->Name == name) return true;
+		if(TVPSamePluginName((*i)->Name, name)) return true;
 	}
 
 	// 2) 静的プラグインに含まれていれば true

@@ -631,6 +631,23 @@ tTVPPluginHolder::tTVPPluginHolder(const ttstr &aname)
 		LocalPath = pname;
 		return;
 	}
+
+	// Windows のモジュール名は大文字小文字を区別しない。 スクリプトが
+	// "Foo.dll" と "foo.dll" を混在させてもロードできるよう、同じ 2 箇所を
+	// 大文字小文字を無視して探し直す
+	ttstr lname(aname);
+	lname.ToLowerCase();
+	const ttstr bases[] = { Application->AppPath(), Application->PluginPath() };
+	for(const ttstr &base : bases) {
+		if(base.IsEmpty()) continue;
+		TVPGetLocalFolderListAt(base, [&](const tjs_char *name, bool) {
+			if(!LocalPath.IsEmpty()) return;
+			ttstr n(name);
+			n.ToLowerCase();
+			if(n == lname) LocalPath = base + name;
+		}, false);
+		if(!LocalPath.IsEmpty()) return;
+	}
 }
 //---------------------------------------------------------------------------
 tTVPPluginHolder::~tTVPPluginHolder()
